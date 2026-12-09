@@ -1,22 +1,12 @@
 /**
- * ModuleTemplatesSection 注入详情插槽，仅编辑模块声明的本地模板覆盖。
- * 模块详情注入 ModuleSettingsSection，以独立管理接口读取全局配置。
- * 功能概述：开发者控制台的只读 Module、Atom 与 Ingress/Turn Flow 页面，沿用顶层内存 Token。
- * 页面复用共同 PageHeader/Button/FieldMessage；保留模块、Atom、Flow 二级导航。
- * 主要职责：DeveloperConsole 维护页面导航及手动刷新；ModulePage 按路径展示紧凑总览或独立详情；
- * Atoms 提供过滤、游标页和详情；Flows 按 runtime context 展示可点击 DAG 或时间列表；
- * Detail 支持完整脱敏 payload/Prompt、正反引用导航及复制 ID；useInspection 取消过期请求。
- * 模块页注入复用的 Detail；逐请求详情隐藏通用页头导航，由专属页面提供返回、刷新与互斥内容子路由。
- * 代码库关系：App.tsx 处理 history 与锁屏，api.ts 复用 Gateway 认证并用 schema 包验证 DTO；
- * developer.css 定义响应式布局，模块和 Kind 名称完全由 Manifest 提供。
- * 输入输出与副作用：仅 GET 请求、history 导航和用户触发的剪贴板写入；无轮询、编辑或重放；
- * 卸载清理异步任务，加载/失败时隐藏旧数据，明确显示空结果、分页和图截断。
- * location 独立携带领域查询参数；严格 pathname 仍交给既有模块/请求路由，不新增顶层入口。
+ * 开发者控制台顶层视图，承载模块总览/详情、Atom 游标列表、因果 Flow 图与领域检视页面。
+ * 仅发起只读 GET 请求并由顶层统一处理 401 锁屏，模块详情通过插槽挂载设置与模板编辑器。
  */
 import { FEATURE_CHANGED_EVENT } from "./feature-api.js";
 import { FlowSummary } from "./FlowSummary.js";
 import { DomainInspection } from "./DomainInspection.js";
 import { ModuleTemplatesSection } from "./ModuleTemplatesSection.js";
+import { InspectionPager } from "./ModuleRuntimeSection.js";
 import { ModuleSettingsSection } from "./ModuleSettingsSection.js";
 import { useEffect, useRef, useMemo, useState, type FormEvent } from "react";
 import { useInspection } from "./use-inspection.js";
@@ -247,35 +237,6 @@ function AtomList({
     </div>
   );
 }
-function Pager({
-  next,
-  cursors,
-  setCursors,
-}: {
-  next: string | null;
-  cursors: string[];
-  setCursors: (value: string[]) => void;
-}) {
-  return (
-    <div className="developer-pager">
-      <Button
-        className="secondary-button"
-        disabled={!cursors.length}
-        onClick={() => setCursors(cursors.slice(0, -1))}
-      >
-        上一页
-      </Button>
-      <span>第 {cursors.length + 1} 页</span>
-      <Button
-        className="secondary-button"
-        disabled={!next}
-        onClick={() => next && setCursors([...cursors, next])}
-      >
-        下一页
-      </Button>
-    </div>
-  );
-}
 function Atoms({
   token,
   revision,
@@ -319,10 +280,11 @@ function Atoms({
                 selected={selected}
               />
               {state.data.truncated && <p>还有更多消息，请翻页查看。</p>}
-              <Pager
+              <InspectionPager
+                buttonClass="secondary-button"
                 next={state.data.nextCursor}
                 cursors={cursors}
-                setCursors={(c) => {
+                change={(c) => {
                   setCursors(c);
                   select(undefined);
                 }}
@@ -522,10 +484,11 @@ function Flows({
         <>
           {!contexts.data.items.length && <p>没有匹配的 runtime context。</p>}
           {contexts.data.truncated && <p>还有更多消息流，请翻页查看。</p>}
-          <Pager
+          <InspectionPager
+            buttonClass="secondary-button"
             next={contexts.data.nextCursor}
             cursors={cursors}
-            setCursors={(c) => {
+            change={(c) => {
               setCursors(c);
               setContext(undefined);
               select(undefined);

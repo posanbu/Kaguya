@@ -42,6 +42,7 @@ import {
   readInspectionLocation,
   type InspectionLocation,
 } from "./inspection-navigation.js";
+import { InspectionPager } from "./ModuleRuntimeSection.js";
 import { EnvironmentControl } from "./EnvironmentControl.js";
 import "./domain-inspection.css";
 
@@ -182,7 +183,7 @@ const words: Record<string, string> = {
   "model-outcome-unknown": "模型结果未知",
   "dispatched-without-terminal": "已派发，未记录终态",
 };
-export function domainLabel(value: string): string {
+function domainLabel(value: string): string {
   return words[value] ?? value;
 }
 export function DomainFields({ value }: { value: Record<string, unknown> }) {
@@ -220,7 +221,7 @@ export function DomainFields({ value }: { value: Record<string, unknown> }) {
     </dl>
   );
 }
-export function SafeContent({
+function SafeContent({
   content,
   title,
 }: {
@@ -731,30 +732,12 @@ export function DomainInspection({
                 </ol>
                 {detailPanel}
               </div>
-              <nav className="domain-pager" aria-label="领域分页">
-                <Button
-                  disabled={!route.cursors.length}
-                  onClick={() =>
-                    change(inspectionPage(route, route.cursors.slice(0, -1)))
-                  }
-                >
-                  上一页
-                </Button>
-                <span>第 {route.cursors.length + 1} 页</span>
-                <Button
-                  disabled={!page.data.nextCursor}
-                  onClick={() =>
-                    change(
-                      inspectionPage(route, [
-                        ...route.cursors,
-                        page.data!.nextCursor!,
-                      ]),
-                    )
-                  }
-                >
-                  下一页
-                </Button>
-              </nav>
+              <InspectionPager
+                ariaLabel="领域分页"
+                cursors={route.cursors}
+                next={page.data.nextCursor}
+                change={(cursors) => change(inspectionPage(route, cursors))}
+              />
             </>
           )}
           {paged && !page.data && detailPanel}
@@ -777,6 +760,29 @@ export function DomainInspection({
     </section>
   );
 }
+function cancellationReferences(cancellation: {
+  requestedInformationId: string;
+  forwardedInformationId?: string | null | undefined;
+}): DomainReference[] {
+  const items: DomainReference[] = [
+    {
+      domain: "atom",
+      id: cancellation.requestedInformationId,
+      relation: "原停止请求",
+      availability: "available",
+    },
+  ];
+  if (cancellation.forwardedInformationId) {
+    items.push({
+      domain: "atom",
+      id: cancellation.forwardedInformationId,
+      relation: "停止转发事实",
+      availability: "available",
+    });
+  }
+  return items;
+}
+
 function DetailContent({
   data,
   location,
@@ -827,24 +833,7 @@ function DetailContent({
           )}
           {data.cancellation && (
             <References
-              items={[
-                {
-                  domain: "atom",
-                  id: data.cancellation.requestedInformationId,
-                  relation: "原停止请求",
-                  availability: "available",
-                },
-                ...(data.cancellation.forwardedInformationId
-                  ? [
-                      {
-                        domain: "atom" as const,
-                        id: data.cancellation.forwardedInformationId,
-                        relation: "停止转发事实",
-                        availability: "available" as const,
-                      },
-                    ]
-                  : []),
-              ]}
+              items={cancellationReferences(data.cancellation)}
               location={location}
               context={context}
             />
@@ -982,24 +971,7 @@ function DetailContent({
           )}
           {data.cancellation && (
             <References
-              items={[
-                {
-                  domain: "atom",
-                  id: data.cancellation.requestedInformationId,
-                  relation: "原停止请求",
-                  availability: "available",
-                },
-                ...(data.cancellation.forwardedInformationId
-                  ? [
-                      {
-                        domain: "atom" as const,
-                        id: data.cancellation.forwardedInformationId,
-                        relation: "停止转发事实",
-                        availability: "available" as const,
-                      },
-                    ]
-                  : []),
-              ]}
+              items={cancellationReferences(data.cancellation)}
               location={location}
               context={context}
             />

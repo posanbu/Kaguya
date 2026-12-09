@@ -4,12 +4,6 @@
  * 每个模块按钮可键盘操作，激活状态来自 bindings；同名 Kind 和重复边去重，外部平台不伪装为本地模块。
  * 由 ModuleOverview 挂载；无额外请求或运行状态推断，接口只反映当前返回的 Catalog 与 activation。
  */
-/**
- * 功能概述：直接使用 Inspection Manifest 绘制可聚焦的模块信息流，不维护另一份架构清单。
- * moduleConnections 按 produces/consumes 的稳定 Kind 计算有向边；ModuleTopology 选中模块后展示上下游。
- * 每个模块按钮可键盘操作，激活状态来自 bindings；同名 Kind 和重复边去重，外部平台不伪装为本地模块。
- * 由 ModuleOverview 挂载；无额外请求或运行状态推断，接口只反映当前返回的 Catalog 与 activation。
- */
 import { useState } from "react";
 import { ArrowRight, Boxes, GitBranch } from "lucide-react";
 import type { InspectionModule } from "@kaguya/schema";

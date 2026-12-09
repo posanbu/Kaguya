@@ -1,3 +1,7 @@
+/**
+ * Web 端核心 HTTP 客户端与共享认证传输层，封装 Bearer 鉴权、取消后忽略迟到 401 通知、统一错误处理与 DTO 校验。
+ * 承载 Profile Registry、配置应用、Web 私聊、模型指标、持续活动与只读检视接口；其余子领域客户端复用本文件的认证传输。
+ */
 import {
   modelRequestMetricsSchema,
   type ModelMetricsWindow,
@@ -85,32 +89,6 @@ export async function controlActivity(
   return z.object({ activity: activitySchema }).parse(body).activity;
 }
 
-/**
- * Web 会话通过 getConversationMessages 增量读取已持久化的双向消息；sendMessage 可携带
- * conversationId、调用方 requestId 与取消信号，requestId 仅写入请求头用于乐观消息去重。
- * ProfileReadResult 含所属 Profile 的 readiness；GatewayRequestError 保留安全字段路径用于表单反馈。
- * Profile 与替换请求必须同时包含两个方向的字符串数组，响应校验分别验证它们。
- * getConfigurationApplication/applyConfiguration 读取并提交配置 revision；保存响应携带同一写锁内的
- * application 快照，避免保存后再 GET 时误应用他人修改。热切换不会更换当前 Gateway Token。
- * ModelGenerationOptions.timeoutMs 随 Profile API 往返，限定为 1–300000 ms 硬超时。
- * 架构说明：本模块是 Web 端唯一的 Kaguya HTTP 客户端门面，
- * 负责把界面动作翻译成显式的 Profile Registry 请求。
- * 它必须只暴露最小必需的 wire contract：读取受保护的 Profile readiness、发送消息、
- * 检查健康，以及对 Profile 集合执行列出、创建、读取、完整替换、
- * 显式选择和删除；所有请求都要在本地先校验 token，再拼出精确的
- * method / URL / Bearer 头 / JSON body，避免把鉴权或隐藏字段交给浏览器猜测。
- * 人工跨会话目标查询与确认请求门面已移除，服务端对应能力不在本文件管理。
- * getInspection 使用共享 DTO schema 校验只读响应，并复用认证、取消与 401 锁屏处理。
- * 已取消请求的迟到响应不再触发全局401事件，防止旧认证上下文影响当前页面。
- * 主要职责：为 App 及后续 Profile 管理页面提供稳定的 typed API，
- * 同时保留旧的消息与健康检查路径；Profile 请求必须编码 path 参数，
- * Profile 状态要能返回安全的 Registry 元数据，但不能包含任何 secret。
- * 代码库关系：该文件依赖 `@kaguya/config` 的 Profile JSON 结构作为返回值
- * 类型参考，但不会持有任何持久化密钥；editor helper 会把表单字段转成完整的替换体。
- * 输入输出与副作用：所有函数都通过可注入 `fetch` 实现发起请求，
- * 默认使用全局 `fetch`；若 token 为空、网络断开、响应格式不匹配或
- * 服务端返回错误 JSON，这里会抛出 `GatewayRequestError`。
- */
 export const MAX_MESSAGE_LENGTH = 131_072;
 export const GATEWAY_UNAUTHORIZED_EVENT = "kaguya:gateway-unauthorized";
 
@@ -118,7 +96,7 @@ export interface GatewayConfig {
   readonly token: string;
 }
 
-export interface NapCatStatus {
+interface NapCatStatus {
   readonly revision: string;
   readonly enabled: boolean;
   readonly wsUrl?: string;
@@ -127,7 +105,7 @@ export interface NapCatStatus {
   readonly reconnectMs: number;
 }
 
-export interface NapCatSettingsInput {
+interface NapCatSettingsInput {
   readonly revision: string;
   readonly enabled: boolean;
   readonly wsUrl: string;
@@ -136,13 +114,13 @@ export interface NapCatSettingsInput {
   readonly reconnectMs: number;
 }
 
-export interface NapCatMutationResult {
+interface NapCatMutationResult {
   readonly status: NapCatStatus;
   readonly restartRequired: false;
   readonly application?: ConfigurationApplicationStatus;
 }
 
-export interface SendMessageInput {
+interface SendMessageInput {
   readonly text: string;
   readonly conversationId?: string;
 }
@@ -167,12 +145,12 @@ export interface ConversationMessages {
   readonly hasMore: boolean;
 }
 
-export interface DiscoverModelsInput {
+interface DiscoverModelsInput {
   readonly baseUrl: string;
   readonly apiKey: string;
 }
 
-export interface AcceptedMessage {
+interface AcceptedMessage {
   readonly status: "accepted";
   readonly requestId: string;
 }
@@ -184,11 +162,11 @@ export interface ProfileMetadata {
   readonly updatedAt: string;
 }
 
-export interface JsonObject {
+interface JsonObject {
   readonly [key: string]: unknown;
 }
 
-export interface UserConfigProfileProvider {
+interface UserConfigProfileProvider {
   readonly id: string;
   readonly type: string;
   readonly enabled: boolean;
@@ -198,12 +176,16 @@ export interface UserConfigProfileProvider {
   readonly settings: JsonObject;
 }
 
-export interface UserConfigProfilePlatform {
-  readonly id: string;
-  readonly type: string;
-  readonly enabled: boolean;
-  readonly credentials: JsonObject;
-  readonly settings: JsonObject;
+interface ProfileModelTarget {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly generation?: ModelGenerationOptions;
+  readonly recommendedDurationMs?: number;
+}
+
+interface ProfileModelTiers {
+  readonly light: ProfileModelTarget;
+  readonly heavy: ProfileModelTarget;
 }
 
 export interface UserConfigProfile {
@@ -216,20 +198,7 @@ export interface UserConfigProfile {
   };
   readonly ai: {
     readonly defaultProviderId?: string;
-    readonly modelTiers?: {
-      readonly light: {
-        readonly providerId: string;
-        readonly modelId: string;
-        readonly generation?: ModelGenerationOptions;
-        readonly recommendedDurationMs?: number;
-      };
-      readonly heavy: {
-        readonly providerId: string;
-        readonly modelId: string;
-        readonly generation?: ModelGenerationOptions;
-        readonly recommendedDurationMs?: number;
-      };
-    };
+    readonly modelTiers?: ProfileModelTiers;
     readonly providers: readonly UserConfigProfileProvider[];
   };
   readonly review?: {
@@ -237,7 +206,7 @@ export interface UserConfigProfile {
   };
 }
 
-export interface ModelGenerationOptions {
+interface ModelGenerationOptions {
   readonly timeoutMs?: number;
   readonly reasoning?:
     | "provider-default"
@@ -291,18 +260,18 @@ export interface ProfileReadiness {
   readonly issues?: readonly ConfigurationIssue[];
   readonly warnings?: readonly ConfigurationWarning[];
 }
-export interface ProfileReadResult {
+interface ProfileReadResult {
   readonly readiness?: ProfileReadiness;
   readonly profile: UserConfigProfile;
 }
 
-export interface ProfileMutationResult {
+interface ProfileMutationResult {
   readonly profile: UserConfigProfile;
   readonly restartRequired: boolean;
   readonly application?: ConfigurationApplicationStatus;
 }
 
-export interface CreateProfileInput {
+interface CreateProfileInput {
   readonly name: string;
 }
 
@@ -314,20 +283,7 @@ export interface ReplaceProfileInput {
   readonly acknowledgedWarnings: readonly string[];
   readonly ai: {
     readonly defaultProviderId: string;
-    readonly modelTiers: {
-      readonly light: {
-        readonly providerId: string;
-        readonly modelId: string;
-        readonly generation?: ModelGenerationOptions;
-        readonly recommendedDurationMs?: number;
-      };
-      readonly heavy: {
-        readonly providerId: string;
-        readonly modelId: string;
-        readonly generation?: ModelGenerationOptions;
-        readonly recommendedDurationMs?: number;
-      };
-    };
+    readonly modelTiers: ProfileModelTiers;
     readonly providers: readonly UserConfigProfileProvider[];
   };
 }
@@ -489,7 +445,7 @@ export async function getProfile(
 export async function replaceProfile(
   config: GatewayConfig,
   profileId: string,
-  replacement: ProfileReplacementInput,
+  replacement: ReplaceProfileInput,
   fetchImplementation: typeof fetch = fetch,
 ): Promise<ProfileMutationResult> {
   const token = requireToken(config);
@@ -721,18 +677,30 @@ async function requestAuthenticatedJson(
   init: RequestInit,
   fetchImplementation: typeof fetch,
 ): Promise<Response> {
-  const token = requireToken(config);
   return requestJson(
     path,
-    {
-      ...init,
-      headers: {
-        ...(init.headers ?? {}),
-        ...bearerHeaders(token),
-      },
-    },
+    withBearer(requireToken(config), init),
     fetchImplementation,
   );
+}
+
+export function requestAuthenticated(
+  token: string,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  return requestResponse(path, withBearer(token, init, "Authorization"), fetch);
+}
+
+function withBearer(
+  token: string,
+  init: RequestInit,
+  header?: string,
+): RequestInit {
+  return {
+    ...init,
+    headers: { ...init.headers, ...bearerHeaders(token, header) },
+  };
 }
 
 async function requestJson(
@@ -741,13 +709,7 @@ async function requestJson(
   fetchImplementation: typeof fetch,
 ): Promise<Response> {
   try {
-    const response = await fetchImplementation(path, init);
-    if (init.signal?.aborted)
-      throw new DOMException("Request aborted", "AbortError");
-    if (response.status === 401 && hasAuthorizationHeader(init.headers)) {
-      globalThis.window?.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
-    }
-    return response;
+    return await requestResponse(path, init, fetchImplementation);
   } catch (error) {
     throw new GatewayRequestError(
       error instanceof Error && error.name === "AbortError"
@@ -757,6 +719,29 @@ async function requestJson(
       0,
     );
   }
+}
+
+async function requestResponse(
+  path: string,
+  init: RequestInit,
+  fetchImplementation: typeof fetch,
+): Promise<Response> {
+  const response = await fetchImplementation(path, init);
+  // An obsolete request can resolve even after its signal has been aborted.
+  if (init.signal?.aborted)
+    throw new DOMException("Request aborted", "AbortError");
+  if (response.status === 401 && hasAuthorizationHeader(init.headers)) {
+    globalThis.window?.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
+  }
+  return response;
+}
+
+export function readErrorCode(payload: unknown): string | undefined {
+  return isRecord(payload) &&
+    isRecord(payload.error) &&
+    typeof payload.error.code === "string"
+    ? payload.error.code
+    : undefined;
 }
 
 function hasAuthorizationHeader(headers: HeadersInit | undefined): boolean {
@@ -779,9 +764,12 @@ function requireToken(config: GatewayConfig): string {
   return token;
 }
 
-function bearerHeaders(token: string): Record<string, string> {
+function bearerHeaders(
+  token: string,
+  name = "authorization",
+): Record<string, string> {
   return {
-    authorization: `Bearer ${token}`,
+    [name]: `Bearer ${token}`,
   };
 }
 
@@ -854,7 +842,7 @@ function isConfigurationStatusResponse(
       isMemoryInfrastructureSummary(value.data.memoryInfrastructure)) &&
     isProfileMetadataArray(value.data.profiles) &&
     isOptionalConfigurationIssueArray(value.data.issues) &&
-    isOptionalConfigurationWarningArray(value.data.warnings)
+    isOptionalConfigurationIssueArray(value.data.warnings)
   );
 }
 
@@ -891,7 +879,7 @@ function isProfileReadResultResponse(
       (isRecord(value.data.readiness) &&
         typeof value.data.readiness.status === "string" &&
         isOptionalConfigurationIssueArray(value.data.readiness.issues) &&
-        isOptionalConfigurationWarningArray(value.data.readiness.warnings)))
+        isOptionalConfigurationIssueArray(value.data.readiness.warnings)))
   );
 }
 
@@ -933,37 +921,13 @@ function isProfileIdentity(
 function isOptionalConfigurationIssueArray(
   value: unknown,
 ): value is readonly ConfigurationIssue[] | undefined {
-  return value === undefined || isConfigurationIssueArray(value);
-}
-
-function isConfigurationIssueArray(
-  value: unknown,
-): value is readonly ConfigurationIssue[] {
-  return Array.isArray(value) && value.every(isConfigurationIssue);
-}
-
-function isConfigurationIssue(value: unknown): value is ConfigurationIssue {
   return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.path === "string" &&
-    typeof value.message === "string"
+    value === undefined ||
+    (Array.isArray(value) && value.every(isConfigurationIssue))
   );
 }
 
-function isOptionalConfigurationWarningArray(
-  value: unknown,
-): value is readonly ConfigurationWarning[] | undefined {
-  return value === undefined || isConfigurationWarningArray(value);
-}
-
-function isConfigurationWarningArray(
-  value: unknown,
-): value is readonly ConfigurationWarning[] {
-  return Array.isArray(value) && value.every(isConfigurationWarning);
-}
-
-function isConfigurationWarning(value: unknown): value is ConfigurationWarning {
+function isConfigurationIssue(value: unknown): value is ConfigurationIssue {
   return (
     isRecord(value) &&
     typeof value.id === "string" &&
@@ -1065,23 +1029,6 @@ function isProfileProvider(value: unknown): value is UserConfigProfileProvider {
     isOptionalString(value.baseUrl) &&
     isOptionalString(value.apiKey) &&
     isStringArray(value.models) &&
-    isJsonObject(value.settings)
-  );
-}
-
-function isProfilePlatformArray(
-  value: unknown,
-): value is readonly UserConfigProfilePlatform[] {
-  return Array.isArray(value) && value.every(isProfilePlatform);
-}
-
-function isProfilePlatform(value: unknown): value is UserConfigProfilePlatform {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.type === "string" &&
-    typeof value.enabled === "boolean" &&
-    isJsonObject(value.credentials) &&
     isJsonObject(value.settings)
   );
 }

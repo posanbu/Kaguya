@@ -134,10 +134,18 @@
   color: var(--kaguya-ink);
   background: var(--kaguya-paper);
   font: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  transition:
+    background-color 0.15s,
+    box-shadow 0.15s;
 }
 .wb-button-primary {
   background: var(--kaguya-coral);
   color: var(--kaguya-paper);
+  border-color: transparent;
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--kaguya-coral) 22%, transparent);
 }
 .wb-button-danger,
 .wb-status-error {
@@ -145,6 +153,8 @@
 }
 .wb-button:disabled {
   opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 .wb-status {
   display: inline-flex;
@@ -153,16 +163,31 @@
   padding: 3px 9px;
   font-size: 13px;
   overflow-wrap: anywhere;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.5;
+  background: var(--kaguya-paper);
 }
 .wb-status-success {
   color: var(--kaguya-cyan);
+  background: color-mix(in srgb, var(--kaguya-cyan) 8%, var(--kaguya-paper));
+  border-color: color-mix(in srgb, var(--kaguya-cyan) 20%, transparent);
 }
 .wb-status-warning {
   color: var(--kaguya-coral-strong);
 }
+.wb-status-warning,
+.wb-status-error {
+  background: color-mix(in srgb, var(--kaguya-coral) 8%, var(--kaguya-paper));
+}
 .wb-field-message {
   padding: 10px 12px;
   overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+  background: color-mix(in srgb, currentColor 6%, var(--kaguya-paper-soft));
 }
 .wb-menu {
   display: none;
@@ -298,13 +323,9 @@
   flex-wrap: wrap;
 }
 .wb-content .panel-heading > *,
-.wb-content .adapter-status-card,
-.wb-content .adapter-summary > *,
 .wb-content .message-meta {
   min-width: 0;
 }
-.wb-content .adapter-status-card dd,
-.wb-content .adapter-identity,
 .wb-content .delivery-status,
 .wb-content .delivery-status code {
   overflow-wrap: anywhere;
@@ -359,10 +380,6 @@
   align-items: center;
   gap: 12px;
 }
-.message-scope {
-  color: var(--kaguya-muted);
-  font-size: 12px;
-}
 @media (max-width: 520px) {
   .message-page .wb-page-header {
     margin-bottom: 12px;
@@ -386,52 +403,15 @@
   font-size: clamp(22px, 2vw, 26px);
   font-weight: 650;
 }
-.wb-button {
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
-  transition:
-    background-color 0.15s,
-    box-shadow 0.15s;
-}
 .wb-button:hover:not(:disabled) {
   box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
-}
-.wb-button-primary {
-  border-color: transparent;
-  box-shadow: 0 3px 9px color-mix(in srgb, var(--kaguya-coral) 22%, transparent);
 }
 .wb-button-danger {
   border-color: color-mix(in srgb, var(--kaguya-coral-strong) 40%, transparent);
   background: color-mix(in srgb, var(--kaguya-coral) 7%, var(--kaguya-paper));
 }
-.wb-button:disabled {
-  cursor: not-allowed;
-  box-shadow: none;
-}
-.wb-status {
-  align-items: center;
-  gap: 5px;
-  line-height: 1.5;
-  background: var(--kaguya-paper);
-}
 .wb-status svg {
   flex-shrink: 0;
-}
-.wb-status-success {
-  background: color-mix(in srgb, var(--kaguya-cyan) 8%, var(--kaguya-paper));
-  border-color: color-mix(in srgb, var(--kaguya-cyan) 20%, transparent);
-}
-.wb-status-warning,
-.wb-status-error {
-  background: color-mix(in srgb, var(--kaguya-coral) 8%, var(--kaguya-paper));
-}
-.wb-field-message {
-  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
-  border-radius: 10px;
-  font-size: 14px;
-  line-height: 1.6;
-  background: color-mix(in srgb, currentColor 6%, var(--kaguya-paper-soft));
 }
 @media (prefers-reduced-motion: reduce) {
   .wb-button {

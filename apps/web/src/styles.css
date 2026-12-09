@@ -1,17 +1,6 @@
 /*
- * 功能概述：本样式文件定义 Kaguya WebUI 的全局视觉基础，以及 Profile
- * 管理页的列表/编辑器双栏布局、消息列表与输入区、重启提示等页面骨架。
- * 主要职责：提供顶栏、卡片、表单、按钮、消息列表与 readiness 区块的统一样式；
- * 为 Task 7 新增 `.profile-workspace`、`.profile-sidebar`、`.profile-editor-card`
- * 等类，保证 Profile 元数据列表与完整编辑表单在桌面端并排、在窄屏下折叠；
- * 配置引导页采用文档站的暖白背景、橙色品牌色、柔和渐变和轻量卡片，
- * 消息页复用主题颜色，用户气泡靠右、助手靠左，记录独立滚动；失败消息支持重试，
- * 保留焦点态与 reduced-motion 约束，窄屏仍通过对齐和署名区分双方。
- * 代码库关系：由 `apps/web/src/main.tsx` 全局引入，供 `App.tsx` 的聊天页、
- * Profile 管理页和重启页共享；不直接参与任何业务逻辑，但其类名契约需与
- * React 组件保持一致。
- * 输入输出与副作用：纯声明式 CSS；当视口宽度低于 800px 时自动切到单栏，
- * 当用户偏好减少动画时停止旋转与过渡。
+ * Kaguya WebUI 全局样式基础：定义生产暗色霓虹视觉令牌、共享排版/卡片/表单/聊天布局，
+ * 以及独立预览页（preview-arousal）所用的浅色基线；支持 800px 窄屏单栏与减少动态效果偏好。
  */
 :root {
   color: #33251f;
@@ -143,10 +132,6 @@ button:disabled {
   background-attachment: fixed;
 }
 
-.setup-shell {
-  min-height: 100vh;
-}
-
 .app-shell::after,
 .setup-shell::after {
   position: fixed;
@@ -194,25 +179,6 @@ button:disabled {
   padding: clamp(24px, 4vw, 36px);
 }
 
-.setup-heading {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.setup-icon {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  border-radius: 9px;
-  background: rgb(239 138 67 / 14%);
-  color: #c95d20;
-}
-
-.setup-heading h1,
-.setup-heading p,
-.setup-intro,
 .setup-status-card h1,
 .setup-status-card p,
 .topbar h1,
@@ -221,26 +187,8 @@ button:disabled {
 .panel-heading p,
 .empty-state p,
 .message-row p,
-.readiness-heading h3,
-.readiness-heading p,
-.profile-placeholder p,
-.readiness-empty {
+.profile-placeholder p {
   margin: 0;
-}
-
-.setup-heading h1 {
-  margin-top: 3px;
-  color: var(--kaguya-ink);
-  font-size: 28px;
-  line-height: 1.35;
-}
-
-.setup-intro {
-  margin-top: 20px;
-  max-width: 62ch;
-  color: var(--kaguya-muted);
-  font-size: 14px;
-  line-height: 1.75;
 }
 
 .setup-form {
@@ -468,10 +416,6 @@ button:disabled {
   background: var(--kaguya-danger-surface);
 }
 
-.inline-button {
-  margin-top: 0;
-}
-
 .setup-success {
   display: flex;
   align-items: flex-start;
@@ -638,10 +582,12 @@ button:disabled {
   border: 1px solid var(--kaguya-line);
   border-radius: 12px;
   background: var(--kaguya-paper);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
 }
 
 .panel-heading,
-.profile-sidebar-heading,
 .editor-actions {
   display: flex;
   align-items: flex-start;
@@ -731,14 +677,6 @@ button:disabled {
   line-height: 1.65;
 }
 
-.field-help {
-  max-width: 72ch;
-  color: var(--kaguya-muted);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.6;
-}
-
 .field input:focus,
 .field select:focus,
 .field textarea:focus,
@@ -772,12 +710,6 @@ button:disabled {
 .icon-button:hover {
   background: var(--kaguya-hover-surface);
   color: var(--kaguya-ink);
-}
-
-.chat-panel {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-  overflow: hidden;
 }
 
 .message-list {
@@ -957,17 +889,8 @@ button:disabled {
   margin-top: 1px;
 }
 
-.profile-sidebar,
 .profile-editor-card {
   align-self: start;
-}
-
-.profile-sidebar {
-  padding: 24px;
-  border: 1px solid var(--kaguya-line);
-  border-radius: 14px;
-  background: var(--kaguya-paper);
-  box-shadow: var(--kaguya-shadow-sm);
 }
 
 .profile-editor-card {
@@ -979,109 +902,10 @@ button:disabled {
   box-shadow: var(--kaguya-shadow-sm);
 }
 
-.profile-create {
-  display: grid;
-  gap: 12px;
-}
-
-.profile-create-form {
-  display: grid;
-  gap: 12px;
-}
-
-.profile-list {
-  display: grid;
-  gap: 10px;
-  margin-top: 18px;
-}
-
-.profile-list-item {
-  display: grid;
-  justify-items: start;
-  gap: 4px;
-  width: 100%;
-  padding: 12px 14px;
-  border: 1px solid var(--kaguya-input-line);
-  border-radius: 10px;
-  background: var(--kaguya-input);
-  text-align: left;
-}
-
-.profile-list-item:hover {
-  border-color: var(--kaguya-coral);
-  background: var(--kaguya-paper-soft);
-}
-
-.profile-list-item.active {
-  border-color: var(--kaguya-coral);
-  background: color-mix(in srgb, var(--kaguya-coral) 9%, var(--kaguya-paper));
-}
-
-.profile-list-name {
-  color: var(--kaguya-ink);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.profile-list-meta {
-  color: var(--kaguya-muted);
-  font-size: 12px;
-}
-
 .editor-actions {
   flex-wrap: wrap;
 }
 
-.readiness-card {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--kaguya-line);
-}
-
-.readiness-heading h3 {
-  margin-top: 4px;
-  font-size: 16px;
-  line-height: 1.4;
-}
-
-.readiness-status {
-  margin: 12px 0 0;
-  color: var(--kaguya-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.readiness-group {
-  margin-top: 14px;
-}
-
-.readiness-group strong {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--kaguya-ink);
-  font-size: 13px;
-}
-
-.readiness-list {
-  display: grid;
-  gap: 8px;
-  padding-left: 18px;
-  margin: 0;
-  color: var(--kaguya-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.readiness-list li {
-  display: grid;
-  gap: 2px;
-}
-
-.readiness-list code {
-  color: var(--kaguya-ink);
-}
-
-.readiness-empty,
 .profile-loading,
 .profile-placeholder {
   margin-top: 18px;
@@ -1133,10 +957,6 @@ button:disabled {
   .identity-resource-persona {
     grid-column: auto;
   }
-
-  .setup-docs-nav {
-    display: none;
-  }
 }
 
 @media (max-width: 520px) {
@@ -1165,8 +985,7 @@ button:disabled {
     padding-right: 16px;
   }
 
-  .panel-heading,
-  .profile-sidebar-heading {
+  .panel-heading {
     flex-direction: column;
     align-items: stretch;
   }
@@ -1186,12 +1005,6 @@ button:disabled {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-
-  .setup-subtitle,
-  .setup-search,
-  .setup-github-link {
-    display: none;
   }
 }
 
@@ -1391,10 +1204,6 @@ button:disabled {
   color: var(--kaguya-success);
 }
 
-:root[data-theme="dark"] .readiness-list code {
-  color: #9bdfe1;
-}
-
 :root[data-theme="dark"] .field input::placeholder,
 :root[data-theme="dark"] .field textarea::placeholder,
 :root[data-theme="dark"] .composer textarea::placeholder {
@@ -1407,78 +1216,6 @@ button:disabled {
   color: #a9ead3;
 }
 
-.adapter-status-panel {
-  margin-bottom: 24px;
-}
-.adapter-summary {
-  margin: 12px 0;
-}
-.adapter-summary > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 4px 0;
-}
-.adapter-status-panel dt,
-.adapter-identity,
-.adapter-refresh-status {
-  color: var(--kaguya-muted);
-}
-.adapter-status-panel dd {
-  margin: 0;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-.adapter-status-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-  gap: 12px;
-}
-.adapter-status-card {
-  border: 1px solid var(--kaguya-line);
-  border-radius: 12px;
-  padding: 14px;
-  min-width: 0;
-}
-.adapter-status-card h3 {
-  margin: 0;
-}
-.adapter-identity {
-  margin: 3px 0 0;
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
-.adapter-status-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.adapter-status-card-header > svg {
-  flex: 0 0 auto;
-  color: var(--kaguya-muted);
-}
-.adapter-status-values {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-.adapter-status-detail {
-  margin: 8px 0 0;
-  color: var(--kaguya-muted);
-  font-size: 0.8rem;
-}
-.adapter-status-card-action {
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    background-color 0.15s;
-}
-.adapter-status-card-action:hover {
-  border-color: var(--kaguya-coral);
-  background: color-mix(in srgb, var(--kaguya-coral) 5%, transparent);
-}
 .napcat-dialog {
   width: min(680px, calc(100vw - 32px));
 }
@@ -1541,9 +1278,4 @@ button:disabled {
     padding-inline: 0;
     border-inline-start: 0;
   }
-}
-.adapter-refresh-status {
-  margin: 10px 0 0;
-  font-size: 0.85rem;
-  font-variant-numeric: tabular-nums;
 }

@@ -4,12 +4,6 @@
  * 代码库关系：MemoryGraph 页面调用，协议来自 schema，服务端由 memory-graph-routes.ts 实现。
  * 输入输出与副作用：Token 仅通过 Authorization 发送；写操作持久化到 PostgreSQL。
  */
-/**
- * 功能概述：封装 Memory 图检视及节点／边管理 HTTP 请求。
- * 主要职责：校验响应、保留输入错误语义、将 401 交给 App 全局锁屏，并支持取消过期读取。
- * 代码库关系：MemoryGraph 页面调用，协议来自 schema，服务端由 memory-graph-routes.ts 实现。
- * 输入输出与副作用：Token 仅通过 Authorization 发送；写操作持久化到 PostgreSQL。
- */
 import {
   memoryGraphSnapshotSchema,
   nativeMemoryNodeSchema,
@@ -20,7 +14,7 @@ import {
   type MemoryEdgeInput,
   z,
 } from "@kaguya/schema";
-import { GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { readErrorCode, requestAuthenticated } from "./api.js";
 
 const messages: Record<string, string> = {
   memory_revision_conflict: "记忆已被修改。请刷新后重新编辑。",
@@ -41,22 +35,22 @@ async function request(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const response = await fetch(`/api/v1/memory/${path}`, {
+  const response = await requestAuthenticated(token, `/api/v1/memory/${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     ...(signal === undefined ? {} : { signal }),
   });
-  if (response.status === 401)
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
   const result = await response.json();
-  if (!response.ok)
+  if (!response.ok) {
+    const code = readErrorCode(result);
     throw new Error(
-      messages[result.error?.code] ?? "记忆操作失败，请稍后重试。",
+      (code && Object.hasOwn(messages, code) ? messages[code] : undefined) ??
+        "记忆操作失败，请稍后重试。",
     );
+  }
   return result.data;
 }
 export async function readMemoryGraph(
@@ -124,19 +118,6 @@ export async function deleteMemoryEdge(
   });
 }
 
-export async function readMemoryHistory(
-  token: string,
-  id: string,
-  signal?: AbortSignal,
-) {
-  return request(
-    token,
-    `nodes/${encodeURIComponent(id)}/history`,
-    "GET",
-    undefined,
-    signal,
-  );
-}
 const memoryStatusSchema = z.object({
   batches: z.array(
     z.object({ id: z.string(), scope: z.string(), status: z.string() }),

@@ -7,7 +7,7 @@
  */
 import type { MemoryGraphSnapshot } from "@kaguya/schema";
 export type MemoryColorMode = "tag" | "time" | "degree";
-export interface MemoryColorGroup {
+interface MemoryColorGroup {
   key: string;
   label: string;
   color: string;

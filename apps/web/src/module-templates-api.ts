@@ -5,7 +5,7 @@
  * 输入输出与副作用：仅同源认证请求，不保存 Token，不返回底层解析错误正文。
  */
 import { moduleTemplatesViewSchema } from "@kaguya/schema";
-import { GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { readErrorCode, requestAuthenticated } from "./api.js";
 const messages: Record<string, string> = {
   template_too_large: "模板超过 128 KiB UTF-8 上限，请缩短源码。",
   empty_template: "模板不能为空或仅包含空白。",
@@ -32,12 +32,12 @@ export async function requestModuleTemplates(
 ) {
   if (!token.trim()) throw new Error("请先填写管理 Token。");
   const url = `/api/v1/modules/${encodeURIComponent(definitionId)}/templates`;
-  const response = await fetch(
+  const response = await requestAuthenticated(
+    token,
     change ? `${url}/${encodeURIComponent(change.templateId)}` : url,
     {
       method: change ? (change.restore ? "DELETE" : "PUT") : "GET",
       headers: {
-        Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
       ...(change
@@ -51,13 +51,13 @@ export async function requestModuleTemplates(
       ...(signal ? { signal } : {}),
     },
   );
-  if (response.status === 401)
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
   const body = await response.json();
-  if (!response.ok)
+  if (!response.ok) {
+    const code = readErrorCode(body);
     throw new Error(
-      messages[body.error?.code] ??
+      (code && Object.hasOwn(messages, code) ? messages[code] : undefined) ??
         "模板操作失败，请检查管理认证或服务器状态。当前输入已保留。",
     );
+  }
   return moduleTemplatesViewSchema.parse(body.data);
 }

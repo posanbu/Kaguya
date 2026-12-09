@@ -18,15 +18,14 @@ import { FieldMessage, Button } from "./components/ui.js";
 import type { ProfileEditorFields } from "./profile-editor.js";
 import type { UserConfigProfile } from "./api.js";
 export type Field = keyof ProfileEditorFields;
-export type Section =
-  "profile" | "identity" | "models" | "allowlist" | "memory";
+type Section = "profile" | "identity" | "models" | "allowlist" | "memory";
 export interface ProfileProblem {
   field?: Field;
   section: Section;
   message: string;
   warning?: boolean;
 }
-export function fieldSection(field: Field): Section {
+function fieldSection(field: Field): Section {
   if (field === "name") return "profile";
   if (field.startsWith("agent")) return "identity";
   if (field.endsWith("AllowlistText")) return "allowlist";

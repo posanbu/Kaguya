@@ -1,40 +1,6 @@
 /**
- * ProfileFeedback 将所属配置问题映射到字段/区块，useProfileDraft 统一保存、放弃、取消保护。
- * ProfileWorkspace 提供全局编辑 ID 与操作锁，配置页保持单栏，保存/选择/应用独立。
- * 根路径挂载只读 Overview，配置读取失败由概览独立反馈；401 仍通过全局锁屏处理。
- * Profile 表单用两个独立文本框编辑入站与出站规则，保存后仍须显式应用。
- * 功能概述：本文件承载 WebUI 的顶层状态机，在访问链接认证、Profile 管理、
- * 配置生效管理与消息聊天之间做显式切换，落实“全局 selected Profile 唯一生效、
- * 配置修改需要手动应用”的产品契约。保存与选择只落盘，用户在生效管理页主动提交 revision，
- * 保存成功刷新待应用状态，失败保留设置页；进程级变更进入应用管理页展示重启说明。模型编辑区区分硬超时与推荐时间，
- * 重启页给出开发/生产命令和新 Gateway Token 链接指引；空 allowlist 显示 QQ 排查提示。
- * 推荐时间使用整数毫秒步长，避免 min=1/step=100 导致默认 2000/5000 无法提交。
- * 主要职责：`App` 负责从当前 URL fragment 获取网关 token，再读取 `/api/v1/profiles`，
- * 根据 selected Profile 的 readiness 决定当前视图，并在 ready 状态下
- * 提供聊天入口与 Settings
- * 按钮；`ProfileManagementScreen` 负责展示 Profile 元数据列表、按 ID 加载完整
- * Profile、独立执行 create/replace/select/delete 动作，并在切换 Profile 或离开
- * 管理页时清空包含 secret 的已加载正文与编辑字段；其余小组件负责应用状态、
- * readiness 呈现与消息投递反馈。
- * 代码库关系：本文件消费 `api.ts` 的受保护状态、消息接口与 Profile Registry 管理
- * API，以及 `profile-editor.ts` 的纯函数合并逻辑；样式由同目录 `styles.css`
- * 提供，服务端实现位于 `apps/server/src/app.ts` 与 `configuration-management.ts`。
- * 输入输出与副作用：gateway token 仅从 fragment 读取并保留在页面内存中；所有
- * Profile 修改都通过 HTTP 请求落到服务端，不在浏览器端
- * 推断默认 Profile；当 selected
- * Profile 已 ready 且本次 replace/select 改变运行配置时，进入生效管理页等待手动应用；
- * 仅进程级字段变更需要重启。Profile 管理子组件会记忆同一
- * token 对应的网关配置对象，避免读取 Profile 的副作用 effect 因对象引用变化
- * 而重复请求并触发服务端限流。开发者入口使用 history 路径，复用内存 Token；
- * 工作台由 AppShell 统一承载，useWorkbenchRouter 保护 history 导航；根路径预留概览，
- * /messages、/profiles、/configuration/application 分别提供任务入口；接入管理嵌入概览，
- * /adapters 仅作为兼容入口聚焦该区块。
- * /memory 延迟加载记忆图工作台，提供节点与关系检视、手动编辑和删除；沿用同一管理 Token。
- * 人工跨会话管理界面已移除；会话 UUID 由 WebChat 保存，凭据与编辑状态仅驻留当前页面。
- * DeveloperConsole 接收完整 pathname 以恢复模块详情，负责只读查询与取消，401 继续由本文件统一锁屏。
- * 消息页由 WebChat 管理独立浏览器会话、历史恢复与完整回复轮询；
- * 离开消息页会取消在途请求，未发送草稿保留在 App，返回消息页可继续编辑；
- * 401 继续通过全局事件锁屏，其他 Profile 管理状态互不影响。
+ * WebUI 顶层应用入口，负责从 URL fragment 读取内存态 Gateway Token、响应全局 401 锁屏，
+ * 并在概览、消息聊天、Profile 配置工作区、配置应用/重启引导、记忆图与开发者控制台之间协调路由与未保存草稿保护。
  */
 import { AppShell, useWorkbenchRouter } from "./components/AppShell.js";
 import {
@@ -45,13 +11,7 @@ import {
 import { Overview } from "./Overview.js";
 import { SituationPage } from "./SituationPage.js";
 import { WebChat } from "./WebChat.js";
-import {
-  Button,
-  Dialog,
-  FieldMessage,
-  PageHeader,
-  StatusBadge,
-} from "./components/ui.js";
+import { Button, Dialog, FieldMessage, PageHeader } from "./components/ui.js";
 import { useProfileDraft } from "./use-profile-draft.js";
 import {
   ProfileFeedback,
@@ -131,13 +91,10 @@ import {
   getNapCatStatus,
   getProfile,
   listProfiles,
-  ProfileMetadata,
   replaceProfile,
   saveNapCatSettings,
   selectProfile,
-  type ConfigurationIssue,
   type ConfigurationStatus,
-  type ConfigurationWarning,
   type ProfileRegistryMetadata,
   type ProfileReadiness,
   type UserConfigProfile,
@@ -635,7 +592,7 @@ function ProfileManagementScreen({
       await deleteProfile(config, openedProfileId);
       clearLoadedProfileState();
       const nextRegistry = await refreshRegistry();
-      const status = await refreshStatusAfterMutation();
+      await refreshStatusAfterMutation();
       setRegistry(nextRegistry);
       setOpenedProfileId(nextRegistry.selectedProfileId);
       setNotice("Profile deleted.");
@@ -1042,38 +999,25 @@ function ProfileManagementScreen({
                         </datalist>
                       ) : null}
                       <div className="setup-model-grid">
-                        <ModelTierEditor
-                          tier="light"
-                          fields={editorFields}
-                          modelListId={
-                            discoveredModels.length > 0
-                              ? "discovered-models"
-                              : undefined
-                          }
-                          onChange={(patch) =>
-                            setEditorFields((current) =>
-                              current === undefined
-                                ? current
-                                : { ...current, ...patch },
-                            )
-                          }
-                        />
-                        <ModelTierEditor
-                          tier="heavy"
-                          fields={editorFields}
-                          modelListId={
-                            discoveredModels.length > 0
-                              ? "discovered-models"
-                              : undefined
-                          }
-                          onChange={(patch) =>
-                            setEditorFields((current) =>
-                              current === undefined
-                                ? current
-                                : { ...current, ...patch },
-                            )
-                          }
-                        />
+                        {(["light", "heavy"] as const).map((tier) => (
+                          <ModelTierEditor
+                            key={tier}
+                            tier={tier}
+                            fields={editorFields}
+                            modelListId={
+                              discoveredModels.length > 0
+                                ? "discovered-models"
+                                : undefined
+                            }
+                            onChange={(patch) =>
+                              setEditorFields((current) =>
+                                current === undefined
+                                  ? current
+                                  : { ...current, ...patch },
+                              )
+                            }
+                          />
+                        ))}
                       </div>
                     </fieldset>
                     <fieldset className="identity-fields">
@@ -1172,16 +1116,7 @@ function ModelTierEditor({
 }) {
   const light = tier === "light";
   const label = light ? "轻量模型" : "重量模型";
-  const model = light ? fields.lightModel : fields.heavyModel;
-  const thinkingEnabled = light
-    ? fields.lightThinkingEnabled
-    : fields.heavyThinkingEnabled;
-  const reasoningEffort = light
-    ? fields.lightReasoningEffort
-    : fields.heavyReasoningEffort;
-  const recommendedDurationMs = light
-    ? fields.lightRecommendedDurationMs
-    : fields.heavyRecommendedDurationMs;
+  const thinkingEnabled = fields[`${tier}ThinkingEnabled`];
   return (
     <fieldset className="identity-fields model-tier-fields">
       <legend>{label}</legend>
@@ -1189,14 +1124,10 @@ function ModelTierEditor({
         <span>模型 ID</span>
         <ProfileField name={`${tier}Model`}>
           <input
-            value={model}
+            value={fields[`${tier}Model`]}
             list={modelListId}
             onChange={(event) =>
-              onChange(
-                light
-                  ? { lightModel: event.target.value }
-                  : { heavyModel: event.target.value },
-              )
+              onChange({ [`${tier}Model`]: event.target.value })
             }
             autoComplete="off"
             placeholder={light ? "gpt-4o-mini" : "gpt-4o"}
@@ -1212,11 +1143,7 @@ function ModelTierEditor({
             type="checkbox"
             checked={thinkingEnabled}
             onChange={(event) =>
-              onChange(
-                light
-                  ? { lightThinkingEnabled: event.target.checked }
-                  : { heavyThinkingEnabled: event.target.checked },
-              )
+              onChange({ [`${tier}ThinkingEnabled`]: event.target.checked })
             }
           />
         </ProfileField>
@@ -1230,14 +1157,10 @@ function ModelTierEditor({
           <span>Reasoning effort</span>
           <ProfileField name={`${tier}ReasoningEffort`}>
             <select
-              value={reasoningEffort}
+              value={fields[`${tier}ReasoningEffort`]}
               disabled={!thinkingEnabled}
               onChange={(event) =>
-                onChange(
-                  light
-                    ? { lightReasoningEffort: event.target.value }
-                    : { heavyReasoningEffort: event.target.value },
-                )
+                onChange({ [`${tier}ReasoningEffort`]: event.target.value })
               }
             >
               <option value="provider-default">Provider 默认</option>
@@ -1257,15 +1180,9 @@ function ModelTierEditor({
               min="0.001"
               max="300"
               step="0.001"
-              value={
-                light ? fields.lightTimeoutSeconds : fields.heavyTimeoutSeconds
-              }
+              value={fields[`${tier}TimeoutSeconds`]}
               onChange={(event) =>
-                onChange(
-                  light
-                    ? { lightTimeoutSeconds: event.target.value }
-                    : { heavyTimeoutSeconds: event.target.value },
-                )
+                onChange({ [`${tier}TimeoutSeconds`]: event.target.value })
               }
               placeholder="留空使用 300 秒"
             />
@@ -1279,13 +1196,11 @@ function ModelTierEditor({
               min="1"
               max="300000"
               step="1"
-              value={recommendedDurationMs}
+              value={fields[`${tier}RecommendedDurationMs`]}
               onChange={(event) =>
-                onChange(
-                  light
-                    ? { lightRecommendedDurationMs: event.target.value }
-                    : { heavyRecommendedDurationMs: event.target.value },
-                )
+                onChange({
+                  [`${tier}RecommendedDurationMs`]: event.target.value,
+                })
               }
               placeholder="例如 2000，仅供调度与观测参考"
             />
@@ -1505,57 +1420,6 @@ function AdapterManagementSection({
   );
 }
 
-function ReadinessPanel({
-  selectedProfileId,
-  status,
-  issues,
-  warnings,
-}: {
-  readonly selectedProfileId: string;
-  readonly status: ConfigurationStatus["status"];
-  readonly issues: readonly ConfigurationIssue[];
-  readonly warnings: readonly ConfigurationWarning[];
-}) {
-  return (
-    <section className="readiness-card" aria-labelledby="readiness-title">
-      <div className="readiness-heading">
-        <p className="eyebrow">配置检查</p>
-        <h3 id="readiness-title">{selectedProfileId}</h3>
-      </div>
-      <p className="readiness-status">当前状态：{statusLabel(status)}</p>
-      {issues.length > 0 ? (
-        <div className="readiness-group">
-          <strong>需要处理</strong>
-          <ul className="readiness-list">
-            {issues.map((issue) => (
-              <li key={`${issue.id}:${issue.path}`}>
-                <code>{issue.path}</code>
-                <span>{issue.message}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {warnings.length > 0 ? (
-        <div className="readiness-group">
-          <strong>提醒</strong>
-          <ul className="readiness-list">
-            {warnings.map((warning) => (
-              <li key={`${warning.id}:${warning.path}`}>
-                <code>{warning.path}</code>
-                <span>{warning.message}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {issues.length === 0 && warnings.length === 0 ? (
-        <p className="readiness-empty">当前配置已通过检查。</p>
-      ) : null}
-    </section>
-  );
-}
-
 function ConfigurationLoading() {
   return (
     <div className="setup-shell">
@@ -1695,19 +1559,6 @@ export function readRegistryMetadata(
     selectedProfileId: status.selectedProfileId,
     profiles: status.profiles,
   };
-}
-
-function statusLabel(status: ConfigurationStatus["status"]): string {
-  switch (status) {
-    case "invalid":
-      return "Invalid";
-    case "review_required":
-      return "Review required";
-    case "restart_required":
-      return "Restart required";
-    case "ready":
-      return "Ready";
-  }
 }
 
 function errorMessage(error: unknown): string {

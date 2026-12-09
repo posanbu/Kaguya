@@ -19,7 +19,7 @@ export interface GateDecision {
   readonly reasons: readonly string[];
 }
 
-export interface GateContextStatus {
+interface GateContextStatus {
   readonly tone: "success" | "warning" | "neutral";
   readonly label: string;
   readonly details: readonly string[];

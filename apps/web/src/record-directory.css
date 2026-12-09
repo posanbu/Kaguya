@@ -1,0 +1,64 @@
+/* 记录目录的共享布局与按钮状态。 */
+.gate-directory,
+.record-directory {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--kaguya-line);
+  background: var(--kaguya-paper-soft);
+}
+.gate-directory > header,
+.record-directory > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.gate-directory h3,
+.record-directory h3 {
+  margin: 0;
+}
+.gate-directory > ol,
+.record-directory > ol {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--kaguya-line) transparent;
+}
+.gate-directory > ol > li,
+.record-directory > ol > li {
+  border-top: 1px solid var(--kaguya-line);
+}
+.gate-directory > ol > li > button,
+.record-directory > ol > li > button {
+  display: grid;
+  width: 100%;
+  color: var(--kaguya-ink);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.gate-directory > ol > li > button:hover,
+.record-directory > ol > li > button:hover {
+  background: var(--kaguya-paper);
+}
+.gate-directory > ol > li > button:focus-visible,
+.record-directory > ol > li > button:focus-visible {
+  outline-offset: -3px;
+}
+.gate-directory .developer-pager,
+.record-directory .developer-pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-top: 1px solid var(--kaguya-line);
+  margin: 0;
+}

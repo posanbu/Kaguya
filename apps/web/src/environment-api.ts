@@ -5,7 +5,7 @@
  * EnvironmentControl 使用本文件；POST 仅来自显式操作，网络失败不会自动重放。
  */
 import { z } from "@kaguya/schema";
-import { GatewayRequestError, GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { GatewayRequestError, requestAuthenticated } from "./api.js";
 export const environmentControlSchema = z.object({
   environmentId: z.string(),
   scope: z.string(),
@@ -97,19 +97,16 @@ async function authenticated(
   signal: AbortSignal,
   body?: unknown,
 ) {
-  const response = await fetch(path, {
+  const response = await requestAuthenticated(token, path, {
     method: body === undefined ? "GET" : "POST",
     signal,
     cache: "no-store",
     headers: {
-      Authorization: `Bearer ${token}`,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (signal.aborted) throw new DOMException("Request aborted", "AbortError");
   if (response.status === 401) {
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
     throw new GatewayRequestError(
       "管理访问已失效，请重新打开访问链接。",
       "unauthorized",
