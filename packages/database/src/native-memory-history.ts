@@ -300,24 +300,6 @@ export async function readMemoryView(
     ]),
     [...nodes.values()].flatMap((n) => n.metadata.sourceIds),
   );
-  const invalid = new Set(
-    [...nodes.values()]
-      .filter(
-        (n) =>
-          unproved.has(n.id) ||
-          n.metadata.sourceIds.some((id) => withdrawn.has(id)) ||
-          identities.has(n.metadata.ownerId) ||
-          proofs
-            .get(n.id)!
-            .some(
-              (p) =>
-                identities.has(p.ownerId) &&
-                p.sourceIds.some((id) => n.metadata.sourceIds.includes(id)),
-            ) ||
-          n.metadata.status !== "active",
-      )
-      .map((n) => n.id),
-  );
   const blocked = new Set(
     [...nodes.values()]
       .filter(
@@ -335,6 +317,9 @@ export async function readMemoryView(
       )
       .map((n) => n.id),
   );
+  const invalid = new Set(blocked);
+  for (const n of nodes.values())
+    if (n.metadata.status !== "active") invalid.add(n.id);
   let changed = true;
   while (changed) {
     changed = false;

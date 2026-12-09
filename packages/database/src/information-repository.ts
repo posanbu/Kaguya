@@ -1,24 +1,11 @@
 /**
- * 功能概述：本模块实现信息原子在 PostgreSQL 中的 append-only 仓储，
- * 负责 kind 同步、原子追加、按 id 读取与反向引用查询，并把数据库错误
- * 归一为仓储层错误，供 engine 的 `InformationLedger` 直接消费。
- * 主要职责：`InformationRepository` 在启动期以幂等事务登记当前 Kind 及版本契约，保留停用插件的
- * 历史元数据；同名契约变更使整个事务失败。它还校验引用 expectations、事务写入 atom/reference/outbox、提供 `get/getMany/find/query`，
- * 并通过 reliable 端口提供原子去重与执行表；append 同事务写入 durable 投递意图，管理待投影日志的读取、成功确认与失败计数。
- * 代码库关系：`InformationCore` 只会看到这里实现的 ledger 端口；`driver.ts`
- * 提供事务与 query 抽象，`schema.ts` 则初始化或验证表结构、索引和 mutation 触发器。
- * 输入输出与副作用：写入全部在数据库事务中完成，冲突和引用错误映射为稳定错误类型；
- * inspectPage 为控制台提供时间/ID 复合游标和有界反向引用查询，不修改业务 find/query。
- * kinds 支持模块视图的多 Kind 过滤，与单 Kind/source/时间条件取交集，先过滤再分页。
- * lifecycle 投影支持开放集合、scope 索引和注册位置水位；原子追加及 status-of 关闭在同一事务提交。
- * Web conversationId 纳入来源/投递回执 scope 与同 scope 写锁，位置分配不越过同会话未提交记录。
- * 批量读取用两条集合查询加载原子与有序引用，按调用方顺序保留重复 ID、跳过缺失项，避免分页恢复逐条往返。
- * 读取返回经过 schema 校验并深冻结的 atom，不允许通过返回值修改持久化事实。
+ * PostgreSQL 下的 append-only 信息账本仓储，实现 engine 所需的 `InformationLedger` 端口。
+ * 负责幂等登记 Kind 版本契约、同事务追加原子/引用/待投影日志 outbox，以及按单条、批量、条件与游标读取；
+ * 所有返回的原子均经 schema 校验并深冻结，禁止调用方原地修改持久化事实。
  */
 import {
   freezeInformationAtom,
   informationAtomSchema,
-  informationIdSchema,
   informationReferenceSchema,
   type DeepReadonly,
   type InformationAtom,
@@ -42,7 +29,11 @@ import {
 } from "./one-shot-schedule-repository.js";
 import { ReliableInformationRepository } from "./reliable-repository.js";
 
-import type { SqlDatabase, SqlTransaction } from "./driver.js";
+import {
+  sqlParameters,
+  type SqlDatabase,
+  type SqlTransaction,
+} from "./driver.js";
 
 type AtomRow = {
   information_id: string;
@@ -55,7 +46,6 @@ type AtomRow = {
 type ReferenceRow = {
   relation: string;
   target_information_id: string;
-  ordinal: number;
 };
 
 type KindRow = {
@@ -250,11 +240,7 @@ export class InformationRepository implements InformationLedger {
     if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 501)
       throw new InformationStoreError("Invalid inspection page limit");
     return this.database.transaction(async (tx) => {
-      const values: unknown[] = [];
-      const bind = (value: unknown) => {
-        values.push(value);
-        return `$${values.length}`;
-      };
+      const { values, bind } = sqlParameters();
       const predicates: string[] = [];
       if (query.kind !== undefined)
         predicates.push(`a.kind = ${bind(query.kind)}`);
@@ -363,11 +349,7 @@ export class InformationRepository implements InformationLedger {
     if (query.informationIds !== undefined && !query.informationIds.length)
       return [];
     return this.database.transaction(async (tx) => {
-      const values: unknown[] = [];
-      const bind = (value: unknown) => {
-        values.push(value);
-        return `$${values.length}`;
-      };
+      const { values, bind } = sqlParameters();
       const rootKind = bind(query.rootKind);
       const rootPath = query.activityRootId
         ? undefined
@@ -408,17 +390,13 @@ export class InformationRepository implements InformationLedger {
     query: InformationFindQuery,
   ): Promise<readonly DeepReadonly<InformationAtom>[]> {
     return this.database.transaction(async (tx) => {
-      const values: unknown[] = [];
+      const { values, bind } = sqlParameters();
       const projected =
         query.openOnly ||
         query.registrationOrder ||
         query.afterInformationId !== undefined ||
         query.throughInformationId !== undefined;
       const predicates: string[] = [];
-      const bind = (value: unknown): string => {
-        values.push(value);
-        return `$${values.length}`;
-      };
 
       if (query.kinds !== undefined) {
         predicates.push(
@@ -578,6 +556,25 @@ export class InformationRepository implements InformationLedger {
       );
     });
   }
+}
+
+export async function appendRegisteredFact(
+  tx: SqlTransaction,
+  kind: string,
+  fields: () => Omit<InformationAtom, "kind" | "payload"> & {
+    payload: unknown;
+  },
+  expectations: readonly InformationReferenceExpectation[],
+) {
+  await tx.query(
+    "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
+    [kind],
+  );
+  const atom = freezeInformationAtom(
+    informationAtomSchema.parse({ kind, ...fields() }),
+  );
+  await appendInformationAtom(tx, atom, expectations);
+  return atom;
 }
 
 export async function appendInformationAtom(
@@ -772,6 +769,10 @@ async function readAtomById(
     [informationId],
   );
 
+  return decodeAtom(row, referenceRows.rows);
+}
+
+function decodeAtom(row: AtomRow, references: readonly ReferenceRow[]) {
   return freezeInformationAtom(
     informationAtomSchema.parse({
       informationId: row.information_id,
@@ -779,7 +780,7 @@ async function readAtomById(
       occurredAt: row.occurred_at,
       source: row.source,
       payload: decodeJsonObject(row.payload),
-      references: referenceRows.rows.map((reference) =>
+      references: references.map((reference) =>
         informationReferenceSchema.parse({
           relation: reference.relation,
           informationId: reference.target_information_id,
@@ -821,22 +822,7 @@ async function readAtomsByRows(
       (row) =>
         [
           row.information_id,
-          freezeInformationAtom(
-            informationAtomSchema.parse({
-              informationId: row.information_id,
-              kind: row.kind,
-              occurredAt: row.occurred_at,
-              source: row.source,
-              payload: decodeJsonObject(row.payload),
-              references: (referencesById.get(row.information_id) ?? []).map(
-                (reference) =>
-                  informationReferenceSchema.parse({
-                    relation: reference.relation,
-                    informationId: reference.target_information_id,
-                  }),
-              ),
-            }),
-          ),
+          decodeAtom(row, referencesById.get(row.information_id) ?? []),
         ] as const,
     ),
   );

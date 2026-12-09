@@ -66,23 +66,31 @@ export class OneShotScheduleRepository implements OneShotScheduleProjectionStore
     private readonly reliable: ReliableInformationRepository,
   ) {}
 
+  private async registerArm(
+    tx: SqlTransaction,
+    input: Pick<OneShotCreateCommit, "operationKey" | "schedule" | "dueAt">,
+  ) {
+    const result = await this.reliable.appendOnceInTransaction(
+      tx,
+      SCHEDULE_OPERATION_NAMESPACE,
+      input.operationKey,
+      input.schedule,
+      expectationsFor(input.schedule),
+      {},
+    );
+    if (result.created) {
+      await insertArm(tx, result.atom.informationId, input.dueAt);
+    } else {
+      await ensureArmExists(tx, result.atom.informationId);
+    }
+    return result;
+  }
+
   async create(input: OneShotCreateCommit): Promise<OneShotScheduleReceipt> {
     validateDueAt(input.dueAt);
     return this.database.transaction(async (tx) => {
       await assertGuard(tx, input.guard);
-      const result = await this.reliable.appendOnceInTransaction(
-        tx,
-        SCHEDULE_OPERATION_NAMESPACE,
-        input.operationKey,
-        input.schedule,
-        expectationsFor(input.schedule),
-        {},
-      );
-      if (result.created) {
-        await insertArm(tx, input.schedule.informationId, input.dueAt);
-      } else {
-        await ensureArmExists(tx, result.atom.informationId);
-      }
+      const result = await this.registerArm(tx, input);
       await assertGuard(tx, input.guard);
       return {
         scheduleInformationId: result.atom.informationId,
@@ -97,19 +105,7 @@ export class OneShotScheduleRepository implements OneShotScheduleProjectionStore
     validateDueAt(input.dueAt);
     return this.database.transaction(async (tx) => {
       await assertGuard(tx, input.guard);
-      const replacement = await this.reliable.appendOnceInTransaction(
-        tx,
-        SCHEDULE_OPERATION_NAMESPACE,
-        input.operationKey,
-        input.schedule,
-        expectationsFor(input.schedule),
-        {},
-      );
-      if (replacement.created) {
-        await insertArm(tx, replacement.atom.informationId, input.dueAt);
-      } else {
-        await ensureArmExists(tx, replacement.atom.informationId);
-      }
+      const replacement = await this.registerArm(tx, input);
 
       const oldArm = await lockArm(tx, input.previousScheduleInformationId);
       const terminal = await readTerminalSlot(

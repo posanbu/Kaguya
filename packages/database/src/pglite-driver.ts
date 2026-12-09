@@ -17,22 +17,14 @@ import {
 
 import type { SqlDatabase, SqlResult, SqlTransaction } from "./driver.js";
 
-export class PGliteDatabase implements SqlDatabase {
-  constructor(private readonly database: PGliteInterface) {}
-
-  static async create(
-    options: { vector?: boolean } = {},
-  ): Promise<PGliteDatabase> {
-    return new PGliteDatabase(
-      await PGlite.create(options.vector ? { extensions: { vector } } : {}),
-    );
-  }
+class PGliteTransactionAdapter implements SqlTransaction {
+  constructor(private readonly client: PGliteTransaction | PGliteInterface) {}
 
   async query<Row extends Record<string, unknown>>(
     text: string,
     values?: readonly unknown[],
   ): Promise<SqlResult<Row>> {
-    const result = await this.database.query<Row>(
+    const result = await this.client.query<Row>(
       text,
       values === undefined ? undefined : [...values],
     );
@@ -46,7 +38,24 @@ export class PGliteDatabase implements SqlDatabase {
   }
 
   async exec(sql: string): Promise<void> {
-    await this.database.exec(sql);
+    await this.client.exec(sql);
+  }
+}
+
+export class PGliteDatabase
+  extends PGliteTransactionAdapter
+  implements SqlDatabase
+{
+  constructor(private readonly database: PGliteInterface) {
+    super(database);
+  }
+
+  static async create(
+    options: { vector?: boolean } = {},
+  ): Promise<PGliteDatabase> {
+    return new PGliteDatabase(
+      await PGlite.create(options.vector ? { extensions: { vector } } : {}),
+    );
   }
 
   async transaction<Result>(
@@ -59,30 +68,5 @@ export class PGliteDatabase implements SqlDatabase {
 
   async close(): Promise<void> {
     await this.database.close();
-  }
-}
-
-class PGliteTransactionAdapter implements SqlTransaction {
-  constructor(private readonly transaction: PGliteTransaction) {}
-
-  async query<Row extends Record<string, unknown>>(
-    text: string,
-    values?: readonly unknown[],
-  ): Promise<SqlResult<Row>> {
-    const result = await this.transaction.query<Row>(
-      text,
-      values === undefined ? undefined : [...values],
-    );
-    return {
-      rows: result.rows,
-      rowCount:
-        typeof result.rowCount === "number"
-          ? result.rowCount
-          : result.rows.length,
-    };
-  }
-
-  async exec(sql: string): Promise<void> {
-    await this.transaction.exec(sql);
   }
 }

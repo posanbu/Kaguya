@@ -1,5 +1,4 @@
 /** Real pgvector projections with deterministic external embeddings. */
-/** Real pgvector projections with deterministic external embeddings. */
 import { it, expect } from "vitest";
 import { createTestingDatabase } from "./testing.js";
 import { PostgresNativeVectorRetriever } from "./native-memory-vector.js";

@@ -27,15 +27,38 @@ export interface SqlTransaction {
 }
 
 export interface SqlDatabase extends SqlTransaction {
-  exec(sql: string): Promise<void>;
   transaction<Result>(
     run: (tx: SqlTransaction) => Promise<Result>,
   ): Promise<Result>;
   close(): Promise<void>;
 }
 
-export class PgDatabase implements SqlDatabase {
-  constructor(private readonly pool: Pool) {}
+class PgTransaction implements SqlTransaction {
+  constructor(private readonly client: PoolClient | Pool) {}
+
+  async query<Row extends Record<string, unknown>>(
+    text: string,
+    values?: readonly unknown[],
+  ): Promise<SqlResult<Row>> {
+    const result = await this.client.query<Row>(
+      text,
+      values === undefined ? undefined : [...values],
+    );
+    return {
+      rows: result.rows,
+      rowCount: result.rowCount,
+    };
+  }
+
+  async exec(sql: string): Promise<void> {
+    await this.client.query(sql);
+  }
+}
+
+export class PgDatabase extends PgTransaction implements SqlDatabase {
+  constructor(private readonly pool: Pool) {
+    super(pool);
+  }
 
   static async connect(options: {
     readonly connectionString: string;
@@ -47,24 +70,6 @@ export class PgDatabase implements SqlDatabase {
         options: options.startupOptions,
       }),
     );
-  }
-
-  async query<Row extends Record<string, unknown>>(
-    text: string,
-    values?: readonly unknown[],
-  ): Promise<SqlResult<Row>> {
-    const result = await this.pool.query<Row>(
-      text,
-      values === undefined ? undefined : [...values],
-    );
-    return {
-      rows: result.rows,
-      rowCount: result.rowCount,
-    };
-  }
-
-  async exec(sql: string): Promise<void> {
-    await this.pool.query(sql);
   }
 
   async transaction<Result>(
@@ -93,24 +98,12 @@ export class PgDatabase implements SqlDatabase {
   }
 }
 
-class PgTransaction implements SqlTransaction {
-  constructor(private readonly client: PoolClient) {}
-
-  async query<Row extends Record<string, unknown>>(
-    text: string,
-    values?: readonly unknown[],
-  ): Promise<SqlResult<Row>> {
-    const result = await this.client.query<Row>(
-      text,
-      values === undefined ? undefined : [...values],
-    );
-    return {
-      rows: result.rows,
-      rowCount: result.rowCount,
-    };
-  }
-
-  async exec(sql: string): Promise<void> {
-    await this.client.query(sql);
-  }
+export function sqlParameters() {
+  const values: unknown[] = [];
+  return {
+    values,
+    bind(value: unknown) {
+      return "$" + values.push(value);
+    },
+  };
 }

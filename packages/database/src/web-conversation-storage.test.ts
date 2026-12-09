@@ -4,12 +4,6 @@
  * 代码库关系：通过 PGlite（或显式测试连接的 PostgreSQL）及仓储公共接口验证 SQL 语义，不以替身跳过约束。
  * 输入输出与副作用：每例创建隔离数据库，按完成 Promise 同步并在 finally 关闭；投影删除只作用于该测试数据库。
  */
-/**
- * 功能概述：验证浏览器会话在持久化观察范围与原生 Memory 召回中的隔离，不依赖异步 runner。
- * 主要职责：覆盖同会话连续消息、跨会话与旧匿名数据隔离、lifecycle 投影重建，以及旧 v1 Memory 约束兼容升级。
- * 代码库关系：通过 PGlite（或显式测试连接的 PostgreSQL）及仓储公共接口验证 SQL 语义，不以替身跳过约束。
- * 输入输出与副作用：每例创建隔离数据库，按完成 Promise 同步并在 finally 关闭；投影删除只作用于该测试数据库。
- */
 import { expect, it } from "vitest";
 import {
   freezeInformationAtom,

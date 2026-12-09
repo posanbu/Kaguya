@@ -6,6 +6,7 @@
  */
 import { nativeMemorySnapshotSchema, z } from "@kaguya/schema";
 type NativeMemorySnapshot = z.infer<typeof nativeMemorySnapshotSchema>;
+import { snapshotNodes } from "./native-memory-proof.js";
 import { memoryScope } from "@kaguya/memory";
 import { nativeToolStepSchema, type ObservationManifest } from "@kaguya/sdk";
 import { actionDigest } from "./action-store.js";
@@ -43,7 +44,6 @@ async function nativeStepProof(
       await tx.query<{
         payload: any;
         spec: any;
-        position: string;
         request_id: string;
       }>(
         `SELECT a.payload,r.spec,l.position::text,s.request_id FROM information_native_tool_steps s
@@ -79,7 +79,6 @@ async function nativeStepProof(
       throw new Error("action-native-step-request-mismatch");
     const calls = (
       await tx.query<{
-        call: any;
         call_id: string;
         completed_id: string;
         intent_id: string;
@@ -180,7 +179,7 @@ async function nativeStepProof(
   return { snapshots: entries, receipts };
 }
 
-export async function actionProofSnapshots(
+async function actionProofSnapshots(
   tx: SqlTransaction,
   manifest: ObservationManifest,
   evidenceId?: string,
@@ -275,9 +274,11 @@ export async function loadActionProofContext(
   const base = nativeMemorySnapshotSchema.safeParse(manifest.content.memory);
   const nativeProof = await actionProofSnapshots(tx, manifest, evidenceId);
   const extra = nativeProof.snapshots;
-  const snapshots = [
-    ...(base.success ? [base.data] : []),
-    ...extra.map((e) => e.snapshot),
+  const snapshotEntries = [
+    ...(base.success
+      ? [{ snapshot: base.data, boundary: manifest.frozenInformationId }]
+      : []),
+    ...extra,
   ];
   for (const { snapshot } of extra)
     if (
@@ -290,12 +291,9 @@ export async function loadActionProofContext(
   const revisions = new Map(
     manifest.knowledgeCutoff.memoryRevisions.map((r) => [r.id, r.revision]),
   );
-  const nodes = snapshots.flatMap((s) => [
-    ...s.fixed,
-    ...s.recalled.map((r) => r.node),
-    ...(s.personCandidates ?? []).map((p) => p.summary),
-  ]);
-  for (const node of nodes) {
+  for (const node of snapshotEntries.flatMap(({ snapshot }) =>
+    snapshotNodes(snapshot),
+  )) {
     if (
       revisions.has(node.id) &&
       revisions.get(node.id) !== node.metadata.revision
@@ -326,27 +324,15 @@ export async function loadActionProofContext(
       manifest.frozenInformationId,
     ]),
   );
-  for (const { snapshot, boundary } of [
-    ...(base.success
-      ? [{ snapshot: base.data, boundary: manifest.frozenInformationId }]
-      : []),
-    ...extra,
-  ])
+  for (const { snapshot, boundary } of snapshotEntries)
     for (const e of snapshot.pendingEvidence ?? [])
       if (!boundaries.has(e.informationId))
         boundaries.set(e.informationId, boundary);
   const receipts = nativeProof.receipts;
   for (const [id, boundary] of receipts) boundaries.set(id, boundary);
   return {
-    snapshotEntries: [
-      ...(base.success
-        ? [{ snapshot: base.data, boundary: manifest.frozenInformationId }]
-        : []),
-      ...extra,
-    ],
+    snapshotEntries,
     receipts,
-    snapshots,
-    nodes,
     boundaries,
     memoryRevisions: [...revisions].map(([id, revision]) => ({ id, revision })),
     sourceInformationIds: [...boundaries.keys()],

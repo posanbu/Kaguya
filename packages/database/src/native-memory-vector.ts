@@ -1,5 +1,4 @@
 /** Revision-bound pgvector projections. Failures affect only the configured auxiliary channel. */
-/** Revision-bound pgvector projections. Failures affect only the configured auxiliary channel. */
 import { createHash } from "node:crypto";
 import {
   nativeMemoryNodeSchema,

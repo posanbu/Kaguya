@@ -1,18 +1,7 @@
 /**
- * mediaSources 独立于 Memory 保存来源权限与请求快照；prepareSchema 同时准备其附加表。
- * inspection-reader 提供跨领域只读快照查询，不调用运行或恢复端口。
- * nativeTools 保存工具循环预算、dispatch 和调用映射；迁移在行动表之后初始化。
- * memoryGraph 暴露三字段节点与有向类型边的独立 PostgreSQL 存储。
- * 功能概述：提供 Kaguya 唯一的 PostgreSQL 信息账本入口，组合驱动、schema 准备与
- * append-only `InformationRepository`。
- * inspectMemoryVectors 只读可选索引的分页元数据，不安装扩展或暴露向量正文。
- * 主要职责：`KaguyaDatabase.connect` 创建真实 PostgreSQL 连接；构造函数支持测试注入
- * `SqlDatabase`；`prepareSchema` 初始化空 schema 或验证完整 v1；`close` 释放底层连接。
- * 代码库关系：Runtime 通过本入口连接或注入数据库；`testing.ts` 使用 PGlite 构造同一
- * `KaguyaDatabase`；Engine 只依赖仓储实现的 `InformationLedger` 端口。
- * 输入输出与副作用：连接、schema 准备、查询和关闭均为异步数据库 I/O；公开 `sql` 供包级
- * 集成测试与运维边界使用，不再创建 SQLite 文件或旧消息/运行记录仓储。
- * observations 组合持久场景、冻结清单和消费者进度；prepareSchema 在基础账本后执行幂等附加迁移。
+ * PostgreSQL 信息账本总入口，统一组装连接驱动、v2 Schema 准备与各领域仓储
+ *（信息账本、记忆图、原生记忆、媒体来源、观察、行动、原生工具与只读检视）。
+ * 生产通过 `KaguyaDatabase.connect` 连接 PostgreSQL，测试通过注入 `SqlDatabase`（如 PGlite）复用同一套仓储实现。
  */
 import {
   PostgresMediaSourceStore,
