@@ -4,6 +4,7 @@
  * speechDueSelector 读取待发段、原模型完成、意图和回合证据，供 Heavy 关闭过期待发内容；
  * 其他 selectors 按冻结来源准备接续和终态检查。本文件不调用模型或平台发送。
  */
+import { contextReference } from "../kinds/shared.js";
 import {
   compiledPromptSchema,
   z,
@@ -58,11 +59,6 @@ export function speechReadyAt(
   return new Date(Date.parse(startedAt) + duration).toISOString();
 }
 
-const contextReference = {
-  required: true,
-  multiple: false,
-  targetKinds: ["core.runtime.context"],
-} as const;
 const frozenPromptSchema = compiledPromptSchema
   .extend({
     templates: z
@@ -140,7 +136,7 @@ export const speechObservedInformationKind = defineInformationKind({
 });
 
 type Atom = DeepReadonly<InformationAtom>;
-export const getSpeechAtom = async (
+const getSpeechAtom = async (
   ledger: InformationSelectorLedger,
   id: string,
 ): Promise<Atom> => {

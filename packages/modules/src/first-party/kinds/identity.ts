@@ -3,14 +3,9 @@
  * 主要职责：下列 schema 校验入账载荷，各 kind 声明因果关系、上下文和诊断元数据；无 I/O。
  * 代码库关系：information-kinds.ts 稳定重导出公共对象；跨领域只复用相邻文件定义，保持 Registry 对象身份。
  */
-/**
- * 功能概述：identity 领域的 Information schema 与不可变定义，独立维护本领域引用和日志投影。
- * 主要职责：下列 schema 校验入账载荷，各 kind 声明因果关系、上下文和诊断元数据；无 I/O。
- * 代码库关系：information-kinds.ts 稳定重导出公共对象；跨领域只复用相邻文件定义，保持 Registry 对象身份。
- */
 import { platformDestinationSchema, z } from "@kaguya/schema";
 import { defineInformationKind } from "@kaguya/sdk";
-import { nonBlankString } from "./shared.js";
+import { contextReference, nonBlankString } from "./shared.js";
 import { inboundTextInformationKind } from "./message.js";
 
 const identityTerminalSchema = z
@@ -32,6 +27,11 @@ const identityTerminalSchema = z
   })
   .strict() as any;
 
+function identityLogFields(payload: z.infer<typeof identityTerminalSchema>) {
+  const { status, scopeMode, platform, adapterId } = payload;
+  return { status, scopeMode, platform, adapterId };
+}
+
 export const chatScopeEntityInformationKind = defineInformationKind({
   kind: "memory.identity.chat.scope.entity",
   displayName: "会话范围实体",
@@ -47,11 +47,7 @@ export const chatScopeEntityInformationKind = defineInformationKind({
     .strict(),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -79,11 +75,7 @@ export const chatScopeBindingInformationKind = defineInformationKind({
     .strict(),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:binds": {
       required: true,
       multiple: false,
@@ -115,11 +107,7 @@ export const platformAccountEntityInformationKind = defineInformationKind({
     .strict(),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -145,11 +133,7 @@ export const platformAccountBindingInformationKind = defineInformationKind({
     .strict() as any,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:binds": {
       required: true,
       multiple: false,
@@ -178,11 +162,7 @@ export const personEntityInformationKind = defineInformationKind({
     .strict() as any,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -206,11 +186,7 @@ export const personObservedInformationKind = defineInformationKind({
     .strict() as any,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:observes": {
       required: true,
       multiple: false,
@@ -236,25 +212,15 @@ export const personResolutionInformationKind = defineInformationKind({
   payloadSchema: identityTerminalSchema,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
     level: "debug",
-    project: ({ payload }) => {
-      const input = payload as any;
-      return {
-        event: "memory.identity.person.resolution",
-        status: input.status,
-        scopeMode: input.scopeMode,
-        platform: input.platform,
-        adapterId: input.adapterId,
-      };
-    },
+    project: ({ payload }) => ({
+      event: "memory.identity.person.resolution",
+      ...identityLogFields(payload),
+    }),
   },
 });
 
@@ -266,11 +232,7 @@ export const personContextCompletedInformationKind = defineInformationKind({
   payloadSchema: identityTerminalSchema,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:status-of": {
       required: true,
       multiple: false,
@@ -280,15 +242,9 @@ export const personContextCompletedInformationKind = defineInformationKind({
   log: {
     enabled: true,
     level: "info",
-    project: ({ payload }) => {
-      const input = payload as any;
-      return {
-        event: "memory.identity.context.completed",
-        status: input.status,
-        scopeMode: input.scopeMode,
-        platform: input.platform,
-        adapterId: input.adapterId,
-      };
-    },
+    project: ({ payload }) => ({
+      event: "memory.identity.context.completed",
+      ...identityLogFields(payload),
+    }),
   },
 });

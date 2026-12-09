@@ -5,13 +5,6 @@
  * 代码库关系：message-prompt 提供编译校验，templates/heavy.* 提供各层布局；Runtime 消费结果。
  * 输入输出与副作用：只读模板文件；测试使用临时目录验证覆盖策略并在结束后清理。
  */
-/**
- * 功能概述：负责第一方消息编写和人物事实模板的 Node 文件加载与验证（或其回归测试）。
- * 主要职责：遍历全模块声明验证 default/local 文件完备性、覆盖优先级和安全初始化；优先 local 并保留空白，
- * 缺失 local 才回退 default，空模板、读取错误和模板编译错误直接失败。
- * 代码库关系：message-prompt 提供编译校验，templates/heavy.* 提供各层布局；Runtime 消费结果。
- * 输入输出与副作用：只读模板文件；测试使用临时目录验证覆盖策略并在结束后清理。
- */
 import {
   mkdirSync,
   mkdtempSync,

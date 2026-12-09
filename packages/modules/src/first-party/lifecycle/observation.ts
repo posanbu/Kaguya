@@ -16,9 +16,18 @@ import {
   situationObservationContract,
   publishObservationProgress,
 } from "../observation.js";
-import { observationCapability } from "@kaguya/sdk";
+import {
+  observationCapability,
+  type InformationModuleHandlerContext,
+} from "@kaguya/sdk";
 import { firstPartyInspection } from "../inspection.js";
-import { z, sceneIdentity } from "@kaguya/schema";
+import {
+  z,
+  sceneIdentity,
+  type SceneAddress,
+  type DeepReadonly,
+  type InformationAtom,
+} from "@kaguya/schema";
 import { defineInformationModule, onInformation } from "@kaguya/sdk";
 import {
   oneShotDueInformationKind,
@@ -87,6 +96,63 @@ export const heartbeatSettingsSchema = z
   })
   .strict();
 export type HeartbeatSettings = z.infer<typeof heartbeatSettingsSchema>;
+async function registerMessageCandidate(
+  context: InformationModuleHandlerContext,
+  triggerId: string,
+  source: SceneAddress,
+  state: readonly DeepReadonly<InformationAtom>[],
+  pending: readonly DeepReadonly<InformationAtom>[],
+  latest: DeepReadonly<InformationAtom>,
+  budget: { rebuildAttempt: number; attempt: number; totalWaitBudget: number },
+) {
+  const observedContext = state.find(
+    (item) =>
+      item.kind === "agent.observation.progress.v1" ||
+      item.kind === "agent.router.turn.context.completed" ||
+      item.kind === "agent.heavy.step.observed",
+  );
+  const watermark = observedContext?.payload.observedThroughInformationId;
+  const signals = [
+    ...new Set(
+      pending.flatMap((input) =>
+        observationSignals((input.payload as any).source, state),
+      ),
+    ),
+  ];
+  const now = context.now().toISOString();
+  await context.registerOnce(
+    "agent.heartbeat.candidate",
+    triggerId,
+    turnCandidateInformationKind,
+    {
+      openScope: {
+        key: sceneIdentity(source),
+        terminalGroup: "agent.router.turn.terminal",
+      },
+      payload: {
+        triggerInformationId: triggerId,
+        reason: "message" as const,
+        dueAt: now,
+        firedAt: now,
+        platform: source.platform,
+        adapterId: source.adapterId,
+        destination: source.destination,
+        ...(typeof watermark === "string"
+          ? { unreadAfterInformationId: watermark }
+          : {}),
+        unreadThroughInformationId: latest.informationId,
+        unreadCount: pending.length,
+        signals,
+        scopeKey: scopeOf(source),
+        asOf: latest.occurredAt,
+        policyVersion: "attention-opportunity.v1" as const,
+        ...budget,
+      },
+      references: [],
+    },
+  );
+}
+
 export const heartbeatModule = defineInformationModule({
   manifest: {
     category: "agent",
@@ -440,20 +506,20 @@ export const heartbeatModule = defineInformationModule({
               heartbeatObservationSelector,
             );
             const candidate = openObservations(observations)[0];
-            if (candidate) {
-              const pendingInputs = observations.filter(
-                (item) => item.kind === inboundTextInformationKind.kind,
-              );
+            const pendingInputs = observations.filter(
+              (item) => item.kind === inboundTextInformationKind.kind,
+            );
+            const wake = async (
+              candidate: DeepReadonly<InformationAtom>,
+              immediate?: boolean,
+            ) => {
               if (
                 !pendingInputs.some(
                   (item) => item.informationId === atom.informationId,
                 )
               )
                 return;
-              const immediate = immediateInState(
-                atom.payload.source,
-                observations,
-              );
+
               await context.registerOnce(
                 "agent.heartbeat.observation.wake",
                 `${candidate.informationId}:${atom.informationId}`,
@@ -461,7 +527,9 @@ export const heartbeatModule = defineInformationModule({
                 {
                   payload: {
                     scopeKey: String(candidate.payload.scopeKey),
-                    immediate,
+                    immediate:
+                      immediate ??
+                      immediateInState(atom.payload.source, observations),
                   },
                   references: [
                     ...pendingInputs.map((item) => ({
@@ -475,6 +543,9 @@ export const heartbeatModule = defineInformationModule({
                   ],
                 },
               );
+            };
+            if (candidate) {
+              await wake(candidate);
               return;
             }
             const open = await context.select(heartbeatScopeSelector);
@@ -488,8 +559,7 @@ export const heartbeatModule = defineInformationModule({
             const latestObservation = observations.find(
               (item) => item.kind === turnCandidateInformationKind.kind,
             );
-            const interruptionPendingSchedule =
-              !previous &&
+            const interrupted =
               latestObservation !== undefined &&
               observations.some(
                 (item) =>
@@ -501,108 +571,24 @@ export const heartbeatModule = defineInformationModule({
               );
             // Router may win interruption while Lifecycle projects the activity first.
             // Preserve the wake fact even when the old candidate has already closed.
-            if (
-              latestObservation &&
-              observations.some(
-                (item) =>
-                  (item.kind === turnInterruptedInformationKind.kind ||
-                    item.kind ===
-                      turnDecisionInterruptedInformationKind.kind) &&
-                  item.payload.candidateInformationId ===
-                    latestObservation.informationId,
-              )
-            ) {
-              const pendingInputs = observations.filter(
-                (item) => item.kind === inboundTextInformationKind.kind,
-              );
-              if (
-                pendingInputs.some(
-                  (item) => item.informationId === atom.informationId,
-                )
-              )
-                await context.registerOnce(
-                  "agent.heartbeat.observation.wake",
-                  `${latestObservation.informationId}:${atom.informationId}`,
-                  observationWakeInformationKind,
-                  {
-                    payload: {
-                      scopeKey: String(latestObservation.payload.scopeKey),
-                      immediate,
-                    },
-                    references: [
-                      ...pendingInputs.map((item) => ({
-                        relation: "core:uses-context",
-                        informationId: item.informationId,
-                      })),
-                      {
-                        relation: "agent:turn-candidate",
-                        informationId: latestObservation.informationId,
-                      },
-                    ],
-                  },
-                );
+            if (interrupted) {
+              await wake(latestObservation, immediate);
+              if (!previous) return;
             }
-            if (interruptionPendingSchedule) return;
             if (!previous) {
-              const pendingInputs = observations.filter(
-                (item) => item.kind === inboundTextInformationKind.kind,
-              );
               const latest = pendingInputs.at(-1);
               if (!latest) return;
-              const observedContext = observations.find(
-                (item) =>
-                  item.kind === "agent.observation.progress.v1" ||
-                  item.kind === "agent.router.turn.context.completed" ||
-                  item.kind === "agent.heavy.step.observed",
-              );
-              const signals = [
-                ...new Set(
-                  pendingInputs.flatMap((input) =>
-                    observationSignals(
-                      (input.payload as any).source,
-                      observations,
-                    ),
-                  ),
-                ),
-              ];
-              const now = context.now().toISOString();
-              await context.registerOnce(
-                "agent.heartbeat.candidate",
+              await registerMessageCandidate(
+                context,
                 atom.informationId,
-                turnCandidateInformationKind,
+                atom.payload.source,
+                observations,
+                pendingInputs,
+                latest,
                 {
-                  openScope: {
-                    key: sceneIdentity(atom.payload.source),
-                    terminalGroup: "agent.router.turn.terminal",
-                  },
-                  payload: {
-                    triggerInformationId: atom.informationId,
-                    reason: "message" as const,
-                    dueAt: now,
-                    firedAt: now,
-                    platform: atom.payload.source.platform,
-                    adapterId: atom.payload.source.adapterId,
-                    destination: atom.payload.source.destination,
-                    ...(typeof observedContext?.payload
-                      .observedThroughInformationId !== "string"
-                      ? {}
-                      : {
-                          unreadAfterInformationId: String(
-                            observedContext.payload
-                              .observedThroughInformationId,
-                          ),
-                        }),
-                    unreadThroughInformationId: latest.informationId,
-                    unreadCount: pendingInputs.length,
-                    signals,
-                    scopeKey: scopeOf(atom.payload.source),
-                    asOf: latest.occurredAt,
-                    policyVersion: "attention-opportunity.v1" as const,
-                    rebuildAttempt: 0,
-                    attempt: 0,
-                    totalWaitBudget: settings.totalWaitBudget,
-                  },
-                  references: [],
+                  rebuildAttempt: 0,
+                  attempt: 0,
+                  totalWaitBudget: settings.totalWaitBudget,
                 },
               );
               return;
@@ -890,62 +876,21 @@ export const heartbeatModule = defineInformationModule({
                 previous?.payload?.input?.attempt ??
                 (waiting ? Number(previousObservation.payload.attempt) + 1 : 0);
               if (!previous && !interrupted) {
-                const observedContext = state.find(
-                  (item) =>
-                    item.kind === "agent.observation.progress.v1" ||
-                    item.kind === "agent.router.turn.context.completed" ||
-                    item.kind === "agent.heavy.step.observed",
-                );
-                const signals = [
-                  ...new Set(
-                    pending.flatMap((input) =>
-                      observationSignals((input.payload as any).source, state),
-                    ),
-                  ),
-                ];
-                const now = context.now().toISOString();
-                await context.registerOnce(
-                  "agent.heartbeat.candidate",
+                await registerMessageCandidate(
+                  context,
                   atom.informationId,
-                  turnCandidateInformationKind,
+                  (latest.payload as any).source,
+                  state,
+                  pending,
+                  latest,
                   {
-                    openScope: {
-                      key: sceneIdentity((latest.payload as any).source),
-                      terminalGroup: "agent.router.turn.terminal",
-                    },
-                    payload: {
-                      triggerInformationId: atom.informationId,
-                      reason: "message" as const,
-                      dueAt: now,
-                      firedAt: now,
-                      platform: (latest.payload as any).source.platform,
-                      adapterId: (latest.payload as any).source.adapterId,
-                      destination: (latest.payload as any).source.destination,
-                      ...(typeof observedContext?.payload
-                        .observedThroughInformationId !== "string"
-                        ? {}
-                        : {
-                            unreadAfterInformationId: String(
-                              observedContext.payload
-                                .observedThroughInformationId,
-                            ),
-                          }),
-                      unreadThroughInformationId: latest.informationId,
-                      unreadCount: pending.length,
-                      signals,
-                      scopeKey: scopeOf((latest.payload as any).source),
-                      asOf: latest.occurredAt,
-                      policyVersion: "attention-opportunity.v1" as const,
-                      rebuildAttempt: Number(
-                        (previousObservation.payload as any).rebuildAttempt ??
-                          0,
-                      ),
-                      attempt,
-                      totalWaitBudget: Number(
-                        previousObservation.payload.totalWaitBudget,
-                      ),
-                    },
-                    references: [],
+                    rebuildAttempt: Number(
+                      previousObservation.payload.rebuildAttempt ?? 0,
+                    ),
+                    attempt,
+                    totalWaitBudget: Number(
+                      previousObservation.payload.totalWaitBudget,
+                    ),
                   },
                 );
                 return;
@@ -960,11 +905,7 @@ export const heartbeatModule = defineInformationModule({
                 new Date(
                   Math.max(
                     context.now().getTime() +
-                      (interrupted
-                        ? settings.interruptQuietMs
-                        : urgent
-                          ? 0
-                          : 0),
+                      (interrupted ? settings.interruptQuietMs : 0),
                     await idleBackoffDueAt(
                       context,
                       pending.length,

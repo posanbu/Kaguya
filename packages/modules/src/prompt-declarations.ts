@@ -7,15 +7,6 @@
  * context_bootstrap 向 Light 和 Heavy 暴露冻结的证据可用性；人设仅定义角色表达，不作为现实关系来源。
  * 输入输出与副作用：仅常量，无运行时用户、身份或记忆数据，也不执行文件操作。
  */
-/**
- * 声明独立 QQ 表情推断与选择模板，确保文件覆盖、管理界面和运行时使用相同契约。
- * 功能概述：第一方模板的唯一静态契约，显式声明归属、变量与组成关系。
- * 主要职责：消息、Light 与 Memory 模板声明
- * 及 QQ 表情模板 供 manifest、受限编译器与 Node 存储使用；正文全部来自 default/local 文件。
- * 代码库关系：消息编译器通过 key 获取已有模板输入，Node 仅通过已声明 templateId 定位 default/local 文件。
- * context_bootstrap 向 Light 和 Heavy 暴露冻结的证据可用性；人设仅定义角色表达，不作为现实关系来源。
- * 输入输出与副作用：仅常量，无运行时用户、身份或记忆数据，也不执行文件操作。
- */
 import type { PromptResourceDefinition } from "@kaguya/prompt";
 import type { ModulePromptTemplateDefinition } from "@kaguya/sdk";
 const messageVariables = [

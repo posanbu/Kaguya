@@ -7,6 +7,7 @@
  * 输入输出与副作用：事实可持久化但不能自行授予权限；真实授权由宿主私有状态核验，重启默认失效。
  * 展示契约：中文名称与职责说明由定义直接提供给 Inspection 和 WebUI，稳定 kind 与协议字段保持不变。
  */
+import { contextReference } from "./kinds/shared.js";
 import { lightTargetSchema } from "@kaguya/agent-contracts";
 import {
   z,
@@ -94,11 +95,7 @@ export const conversationContextInformationKind = defineInformationKind({
     })
     .strict(),
   references: {
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: false,
@@ -151,11 +148,7 @@ export const targetAuthorizedInformationKind = defineInformationKind({
     })
     .strict(),
   references: {
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: false,
@@ -182,11 +175,7 @@ export const messageConfirmedInformationKind = defineInformationKind({
     .object({ assistantInformationId: z.string().min(1) })
     .strict(),
   references: {
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:caused-by": {
       required: true,
       multiple: false,

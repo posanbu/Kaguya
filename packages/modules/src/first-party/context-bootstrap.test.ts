@@ -5,13 +5,6 @@
  * 代码库关系：复用消息 fixture、Node 默认模板与 contextBootstrapVariable，不调用外部模型。
  * 输入输出与副作用：仅内存原子与纯函数断言，无数据库、时钟等待或网络副作用。
  */
-/**
- * 功能概述：验证冷启动状态来自冻结且可见的证据，而非身份建档、人设或全库推断。
- * 主要职责：通过真实 Light/Heavy 编译器覆盖空上下文、历史与记忆渐进补全、陌生参与者、
- * 裁剪和冻结截止边界；模板覆盖用例确认角色化措辞仍由声明的 default/local 契约控制。
- * 代码库关系：复用消息 fixture、Node 默认模板与 contextBootstrapVariable，不调用外部模型。
- * 输入输出与副作用：仅内存原子与纯函数断言，无数据库、时钟等待或网络副作用。
- */
 import { describe, expect, it } from "vitest";
 import { loadFirstPartyPromptTemplates } from "../node/prompt-templates.js";
 import { contextBootstrapVariable } from "./context-bootstrap.js";

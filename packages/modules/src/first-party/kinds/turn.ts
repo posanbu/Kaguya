@@ -4,15 +4,13 @@
  * Arousal 只保存唤醒状态、观察机会、水位、非语义信号与 Focus 快照；正文先冻结，注意模块仅读取元信息。
  * 代码库关系：information-kinds.ts 稳定重导出公共对象；跨领域只复用相邻文件定义，保持 Registry 对象身份。
  */
-/**
- * 功能概述：turn 领域的 Information schema 与不可变定义，独立维护本领域引用和日志投影。
- * 主要职责：下列 schema 校验入账载荷，各 kind 声明因果关系、上下文和诊断元数据；无 I/O。
- * Arousal 只保存唤醒状态、观察机会、水位、非语义信号与 Focus 快照；正文先冻结，注意模块仅读取元信息。
- * 代码库关系：information-kinds.ts 稳定重导出公共对象；跨领域只复用相邻文件定义，保持 Registry 对象身份。
- */
 import { z } from "@kaguya/schema";
 import { defineInformationKind } from "@kaguya/sdk";
-import { nonBlankString, messageSourceSchema } from "./shared.js";
+import {
+  contextReference,
+  nonBlankString,
+  messageSourceSchema,
+} from "./shared.js";
 import { inboundTextInformationKind } from "./message.js";
 
 const turnIdentitySchema = z
@@ -111,11 +109,7 @@ export const turnClaimedInformationKind = defineInformationKind({
       required: true,
       multiple: false,
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "agent:turn-candidate": {
       required: true,
       multiple: false,
@@ -151,11 +145,7 @@ export const turnStartedInformationKind = defineInformationKind({
     .strict(),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "agent:turn-claim": {
       required: true,
       multiple: false,
@@ -191,11 +181,7 @@ export const turnDecisionSupersededInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["agent.heartbeat.candidate"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:status-of": {
       required: true,
       multiple: false,
@@ -224,11 +210,7 @@ export const turnDecisionInterruptedInformationKind = defineInformationKind({
     .strict(),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:status-of": {
       required: true,
       multiple: false,
@@ -255,11 +237,7 @@ export const turnDecisionInterruptedInformationKind = defineInformationKind({
 
 const turnTerminalReferences = {
   "core:caused-by": { required: true, multiple: false },
-  "core:context": {
-    required: true,
-    multiple: false,
-    targetKinds: ["core.runtime.context"],
-  },
+  "core:context": contextReference,
   "core:status-of": {
     required: true,
     multiple: false,
@@ -469,11 +447,7 @@ export const turnContextCompletedInformationKind = defineInformationKind({
   payloadSchema: turnContextPayloadSchema,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": { required: true, multiple: true },
     "agent:turn-claim": {
       required: true,
@@ -498,12 +472,14 @@ export const turnContextCompletedInformationKind = defineInformationKind({
 
 const attentionArousalStateSchema = z.enum(["awake", "asleep"]);
 
-const attentionArousalTimeStateFields = {
+const attentionArousalStateFields = {
   lastEvaluatedAt: z.iso.datetime({ offset: true }),
   lastInboundInformationId: nonBlankString.nullable(),
   lastActivityAt: z.iso.datetime({ offset: true }),
   sleepStartedAt: z.iso.datetime({ offset: true }).nullable(),
   lastPeriodicWakeAt: z.iso.datetime({ offset: true }).nullable(),
+  reasonCodes: z.array(nonBlankString).min(1),
+  policyVersion: z.literal("attention-observation.v1"),
 } as const;
 
 const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
@@ -513,9 +489,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       cause: z.literal("default"),
       scopeKey: nonBlankString,
       candidateInformationId: nonBlankString,
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
   z
@@ -524,9 +498,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       cause: z.literal("signal"),
       scopeKey: nonBlankString,
       candidateInformationId: nonBlankString,
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
   z
@@ -534,9 +506,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       state: attentionArousalStateSchema,
       cause: z.literal("activity"),
       activityInformationId: nonBlankString,
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
   z
@@ -544,9 +514,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       state: attentionArousalStateSchema,
       cause: z.literal("timer"),
       timerInformationId: nonBlankString,
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
   z
@@ -555,9 +523,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       cause: z.literal("policy"),
       scopeKey: nonBlankString,
       candidateInformationId: nonBlankString,
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
   z
@@ -566,9 +532,7 @@ const attentionArousalStatePayloadSchema = z.discriminatedUnion("cause", [
       cause: z.literal("external"),
       scopeKey: nonBlankString.optional(),
       candidateInformationId: nonBlankString.optional(),
-      ...attentionArousalTimeStateFields,
-      reasonCodes: z.array(nonBlankString).min(1),
-      policyVersion: z.literal("attention-observation.v1"),
+      ...attentionArousalStateFields,
     })
     .strict(),
 ]) as any;
@@ -660,11 +624,7 @@ export const attentionArousalCompletedInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["agent.heartbeat.candidate", "agent.situation.frozen"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: true,
@@ -724,11 +684,7 @@ export const waitRequestedInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["agent.light.decision.completed"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: true,
