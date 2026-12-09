@@ -3,11 +3,7 @@
  * 主要职责：分页恢复 open arm、按绝对 dueAt 设置 timer、生成幂等 due atom，并在停止时清理与排空。
  * 代码库关系：只依赖 projection store；业务 terminal 状态由 store 决定，runner 不保存回调或业务状态。
  */
-import {
-  freezeInformationAtom,
-  informationIdSchema,
-  type InformationId,
-} from "@kaguya/schema";
+import { freezeInformationAtom, type InformationId } from "@kaguya/schema";
 import type {
   OneShotDueCommit,
   ScheduleClock,

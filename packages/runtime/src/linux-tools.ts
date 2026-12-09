@@ -12,6 +12,7 @@
 import { z } from "@kaguya/schema";
 import {
   LinuxEnvironmentClient,
+  sameEnvironmentScope,
   type ActionEnvironment,
   type HumanOperation,
 } from "./environment.js";
@@ -422,8 +423,7 @@ export class LinuxToolsHost {
               (b) =>
                 b.gui &&
                 b.guiModel &&
-                b.environmentId === input.environmentId &&
-                b.scope === input.scope &&
+                sameEnvironmentScope(b, input) &&
                 b.workflowId === input.workflowId,
             )
           )
@@ -441,8 +441,7 @@ export class LinuxToolsHost {
       readArtifact: ({ id, scope, environmentId }) => {
         if (
           !this.configuration.bindings.some(
-            (b) =>
-              b.gui && b.scope === scope && b.environmentId === environmentId,
+            (b) => b.gui && sameEnvironmentScope(b, { scope, environmentId }),
           )
         )
           throw new Error("native-image-scope-denied");

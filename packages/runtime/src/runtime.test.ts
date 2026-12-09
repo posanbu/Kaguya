@@ -250,7 +250,7 @@ async function createRuntime(
   const memoryEnabled = overrides.memory?.enabled === true;
   const activations = memoryEnabled
     ? createFirstPartyModuleActivations(
-        createMessageComposition(undefined, undefined, true).catalog,
+        createMessageComposition().catalog,
         createFirstPartyModuleConfigDefaults("test").map((config) =>
           config.definitionId === "memory.native"
             ? { ...config, enabled: true }
@@ -1694,7 +1694,6 @@ function createDeterministicModelSelectionResolver(): RuntimeModelSelectionResol
 function createMessageComposition(
   resolveModelSelection: RuntimeModelSelectionResolver = createDeterministicModelSelectionResolver(),
   providedActivations?: readonly InformationModuleActivation[],
-  memoryEnabled = false,
 ) {
   const catalog = createFirstPartyModuleCatalog({
     rawContextCapability,

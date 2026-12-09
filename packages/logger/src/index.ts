@@ -318,22 +318,9 @@ export async function closeLogger(logger: KaguyaLogger): Promise<void> {
     return;
   }
   await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const complete = () => {
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    };
-    const fail = (error: Error) => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    };
-    stream.once("error", fail);
-    stream.once("close", complete);
-    stream.once("finish", complete);
+    stream.once("error", reject);
+    stream.once("close", resolve);
+    stream.once("finish", resolve);
     stream.end();
   });
 }
@@ -342,10 +329,7 @@ export function toSafeError(error: unknown): SafeErrorLog {
   if (!isRecord(error)) {
     return { type: "NonError" };
   }
-  const type =
-    typeof error.name === "string" && error.name.length > 0
-      ? error.name
-      : "Error";
+  const type = errorName(error);
   const code =
     typeof error.code === "string" || typeof error.code === "number"
       ? error.code
@@ -392,10 +376,7 @@ function aggregateSummary(error: Record<string, unknown>):
   const llmFailure = oneDistinct(
     leaves.map((leaf) => {
       if (!isRecord(leaf)) return undefined;
-      const leafType =
-        typeof leaf.name === "string" && leaf.name.length > 0
-          ? leaf.name
-          : "Error";
+      const leafType = errorName(leaf);
       return classifyLlmFailure(leafType, leaf);
     }),
   );
@@ -412,12 +393,15 @@ function aggregateLeaves(error: AggregateError): unknown[] {
   );
 }
 
+function errorName(error: Record<string, unknown>): string {
+  return typeof error.name === "string" && error.name.length > 0
+    ? error.name
+    : "Error";
+}
+
 function safeLeafErrorKind(error: unknown): SafeLlmErrorKind | undefined {
   if (!isRecord(error)) return undefined;
-  const type =
-    typeof error.name === "string" && error.name.length > 0
-      ? error.name
-      : "Error";
+  const type = errorName(error);
   const explicit = safeLlmErrorKind(type, error.kind);
   if (explicit !== undefined) return explicit;
   return type === "AbortError" ? "cancelled" : undefined;

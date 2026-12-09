@@ -111,7 +111,7 @@ interface Binding {
   token: string;
 }
 
-export const environmentControlSchema = z.object({
+const environmentControlSchema = z.object({
   environmentId: z.string(),
   scope: z.string(),
   generation: z.number().int().nonnegative(),
@@ -149,15 +149,24 @@ const humanReceiptSchema = z.object({
   attemptId: z.string(),
   outcome: actionOutcomeSchema,
 });
+type ControlRequest = {
+  environmentId: string;
+  scope: string;
+  generation: number;
+  controlAuthorizationId: string;
+};
+
+export function sameEnvironmentScope(
+  a: { environmentId: string; scope: string },
+  b: { environmentId: string; scope: string },
+) {
+  return a.environmentId === b.environmentId && a.scope === b.scope;
+}
+
 interface HumanControl {
   fingerprint: string;
   session: { id: string; token: string; ttlSeconds: number };
-  input: {
-    environmentId: string;
-    scope: string;
-    generation: number;
-    controlAuthorizationId: string;
-  };
+  input: ControlRequest;
   confirmed: boolean;
 }
 export type HumanReceipt = z.infer<typeof humanReceiptSchema>;
@@ -283,19 +292,13 @@ export class LinuxEnvironmentClient {
     return result;
   }
 
-  async recover(input: {
-    environmentId: string;
-    scope: string;
-    generation: number;
-    controlAuthorizationId: string;
-  }) {
+  async recover(input: ControlRequest) {
     try {
       const result = environmentControlSchema.parse(
         await this.#transport("environment.recover", input),
       );
       if (
-        result.environmentId !== input.environmentId ||
-        result.scope !== input.scope ||
+        !sameEnvironmentScope(result, input) ||
         result.generation <= input.generation ||
         result.state !== "ready"
       )
@@ -308,19 +311,13 @@ export class LinuxEnvironmentClient {
     }
   }
 
-  async handoff(input: {
-    environmentId: string;
-    scope: string;
-    generation: number;
-    controlAuthorizationId: string;
-  }) {
+  async handoff(input: ControlRequest) {
     try {
       const result = environmentControlSchema.parse(
         await this.#transport("environment.handoff", input),
       );
       if (
-        result.environmentId !== input.environmentId ||
-        result.scope !== input.scope ||
+        !sameEnvironmentScope(result, input) ||
         result.generation !== input.generation + 1 ||
         result.state !== "human"
       )
@@ -332,20 +329,14 @@ export class LinuxEnvironmentClient {
     }
   }
 
-  async resume(input: {
-    environmentId: string;
-    scope: string;
-    generation: number;
-    controlAuthorizationId: string;
-  }) {
+  async resume(input: ControlRequest) {
     this.#bindings.delete(input.environmentId);
     this.#humans.delete(input.environmentId);
     const result = environmentControlSchema.parse(
       await this.#transport("environment.resume", input),
     );
     if (
-      result.environmentId !== input.environmentId ||
-      result.scope !== input.scope ||
+      !sameEnvironmentScope(result, input) ||
       result.generation !== input.generation + 1 ||
       result.state !== "ready"
     )
@@ -366,13 +357,9 @@ export class LinuxEnvironmentClient {
     return result;
   }
 
-  async openHuman(input: {
-    environmentId: string;
-    scope: string;
-    generation: number;
-    controlAuthorizationId: string;
-    ttlSeconds?: number;
-  }): Promise<EnvironmentControl> {
+  async openHuman(
+    input: ControlRequest & { ttlSeconds?: number },
+  ): Promise<EnvironmentControl> {
     const ttlSeconds = z
       .number()
       .int()
@@ -430,8 +417,7 @@ export class LinuxEnvironmentClient {
       }),
     );
     if (
-      result.environmentId !== input.environmentId ||
-      result.scope !== input.scope ||
+      !sameEnvironmentScope(result, input) ||
       result.generation !== input.generation + 1 ||
       result.state !== "human" ||
       result.human?.sessionId !== pending.session.id
@@ -501,8 +487,7 @@ export class LinuxEnvironmentClient {
       await this.#transport("human.close", { ...binding }),
     );
     if (
-      result.environmentId !== binding.environmentId ||
-      result.scope !== binding.scope ||
+      !sameEnvironmentScope(result, binding) ||
       result.state !== "human" ||
       result.human ||
       result.generation !== binding.generation + 1
@@ -592,8 +577,7 @@ export class LinuxEnvironmentClient {
         }),
       );
       if (
-        ack.environmentId !== input.environmentId ||
-        ack.scope !== input.scope ||
+        !sameEnvironmentScope(ack, input) ||
         ack.generation !== input.generation + 1 ||
         ack.state !== "human" ||
         ack.human?.sessionId !== value.session.id
@@ -643,8 +627,7 @@ export class LinuxEnvironmentClient {
             await this.#transport("human.close", { ...binding }),
           );
           if (
-            ack.environmentId !== binding.environmentId ||
-            ack.scope !== binding.scope ||
+            !sameEnvironmentScope(ack, binding) ||
             ack.state !== "human" ||
             ack.human ||
             ack.generation !== binding.generation + 1

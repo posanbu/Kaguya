@@ -1,22 +1,7 @@
 /**
- * prepareMedia 仅对尚未登记的新 Heavy 请求执行；媒体实际消息随 requested 保存，恢复不重新读取素材。
- * 原生步骤核对冻结模型配置；历史 GUI 回执经共享投影读取原始归档图，缺失或失配时不派发模型。
- * 功能概述：提供模块可声明的通用模型任务能力，任务 ID 及输出 schema 由调用方拥有。
- * 主要职责：modelTaskCapability 是版本化 token；ModelTaskClient.execute 重载 selected atoms、
- * 校验 Prompt provenance 并以规范 JSON 摘要 registerOnce，随后复用或竞争唯一终态；cancel
- * 是唯一业务取消入口，任意 reason 仅持久化固定安全说明。ModelTaskResult 仅返回赢家及校验后输出。
- * 代码库关系：组合层注入 Core、KaguyaLlmClient.generate 与 tier 模型解析器；SDK 使用
- * { capability: modelTaskCapability, value: client } 提供能力。Core.withClaim 的异步上下文隐式
- * 传递 executionSignal/fencing；本层不取得或伪造 claim，不修改 Runtime 或业务模块。
- * 输入输出与副作用：requested 保存 prompt 与来源，终态保存元数据、usage/duration 和安全错误。
- * shutdown/lease abort 只中断执行，不能产生 cancelled；commitTerminal 决定唯一赢家。不同并发
- * 执行和崩溃恢复仍可能重复外部调用，本层保证事实唯一而不承诺 provider exactly-once。
- * 重放先按指纹读取 requested/terminal，不依赖模型 resolver；新请求仍只经 registerOnce 写入。
- * provider 仅校验由任务输入导出的无 transform schema；本层唯一执行任务 parse/transform，
- * 再检查 JSON 与 informationPayloadSchema。重放不执行任务 transform，存储/fencing 异常不转业务失败。
- * 工具模式保存单次 dispatch 身份，工具调用不走业务输出 schema；恢复未确认请求时不重复请求。
- * LLM 边界内重试仍只提交一个终态；失败只保存受控结构化分类、Provider 诊断与尝试次数。
- * readFailureMetrics/readProviderFailure 对跨边界值再次校验，非法指标或诊断不会阻断失败终态提交。
+ * 通用模型任务能力（`modelTaskCapability` / `ModelTaskClient`），让模块以声明式方式调用 LLM 并保证重放幂等。
+ * 请求经规范指纹 `registerOnce` 冻结提示词与媒体来源，终态通过 `commitTerminal` 竞争唯一赢家；
+ * 业务输出校验与错误分类由本层受控完成，中断信号只停止当前执行，不会伪造业务取消终态。
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -647,14 +632,10 @@ export class ModelTaskClient implements ModelTaskCapability {
         ...(signal ? { signal } : {}),
       });
       const candidateMetrics = {
-        durationMs: z.number().nonnegative().parse(generation.durationMs),
+        durationMs: metricShape.durationMs.parse(generation.durationMs),
         ...(generation.usage === undefined
           ? {}
-          : {
-              usage: z
-                .record(z.string(), z.number().nonnegative())
-                .parse(generation.usage),
-            }),
+          : { usage: metricShape.usage.parse(generation.usage) }),
       };
       informationPayloadSchema.parse(candidateMetrics);
       metrics = candidateMetrics;
@@ -844,6 +825,11 @@ export class ModelTaskClient implements ModelTaskCapability {
   }
 }
 
+const metricShape = {
+  durationMs: z.number().nonnegative(),
+  usage: z.record(z.string(), z.number().nonnegative()),
+};
+
 function readFailureMetrics(
   error: KaguyaLlmError | undefined,
   fallbackDurationMs: number,
@@ -854,8 +840,8 @@ function readFailureMetrics(
   };
   const validNumbers = z
     .object({
-      durationMs: z.number().nonnegative(),
-      usage: z.record(z.string(), z.number().nonnegative()).optional(),
+      durationMs: metricShape.durationMs,
+      usage: metricShape.usage.optional(),
     })
     .strict()
     .safeParse(candidate);

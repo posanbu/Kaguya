@@ -67,7 +67,7 @@ export class InformationBus {
   async publish(
     atom: InformationAtom | DeepReadonly<InformationAtom>,
   ): Promise<readonly InformationBroadcastResult[]> {
-    const snapshot = freezeSnapshot(atom);
+    const snapshot = freezeInformationAtom(atom as InformationAtom);
     const subscribers = this.#subscriptions.filter(
       (subscription) =>
         subscription.kind === null || subscription.kind === snapshot.kind,
@@ -104,10 +104,4 @@ export class InformationBus {
       }
     };
   }
-}
-
-function freezeSnapshot(
-  atom: InformationAtom | DeepReadonly<InformationAtom>,
-): DeepReadonly<InformationAtom> {
-  return freezeInformationAtom(atom as InformationAtom);
 }

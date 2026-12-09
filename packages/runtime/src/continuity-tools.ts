@@ -1,10 +1,7 @@
 /** 持续活动的窄宿主工具。投递沿用 Runtime 的持久消息桥接和最终出站校验。 */
+import { actionAuthorizationBinding } from "./action.js";
 import { randomUUID } from "node:crypto";
-import {
-  actionDigest,
-  actionBasisDigest,
-  actionExecutionDigest,
-} from "@kaguya/database";
+import { actionDigest } from "@kaguya/database";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "@kaguya/schema";
 import type { KaguyaDatabase } from "@kaguya/database";
@@ -218,13 +215,7 @@ export function createContinuityTools(
               id: authorizationId,
               scope: original.scope,
               version: 1,
-              providerId: original.providerId,
-              executor: original.executor,
-              targetDigest: actionDigest(original.target),
-              argumentsDigest: actionDigest(original.arguments),
-              operationId: original.operationId,
-              basisDigest: actionBasisDigest(original),
-              executionDigest: actionExecutionDigest(original),
+              ...actionAuthorizationBinding(original),
               expiresAt: new Date(
                 Math.min(
                   Date.parse(execution.intent.deadline),

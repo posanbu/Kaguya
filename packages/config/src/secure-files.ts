@@ -256,7 +256,7 @@ async function synchronizeDirectoryBestEffort(path: string): Promise<void> {
   }
 }
 
-function normalizeFileError(
+export function normalizeFileError(
   action: string,
   path: string,
   error: unknown,

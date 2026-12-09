@@ -15,7 +15,7 @@ export type NativeArtifactReader = (input: {
   scope: string;
   environmentId: string;
 }) => Promise<unknown>;
-export interface NativeResultProjection {
+interface NativeResultProjection {
   toolCallId: string;
   toolName: string;
   toolId: string;

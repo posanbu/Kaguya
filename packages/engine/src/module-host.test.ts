@@ -17,11 +17,9 @@
 import { defineInformationModuleCatalog } from "@kaguya/sdk";
 import {
   freezeInformationAtom,
-  informationIdSchema,
   type DeepReadonly,
   type InformationAtom,
   type InformationId,
-  type JsonObject,
   z,
 } from "@kaguya/schema";
 import {

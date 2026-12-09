@@ -8,13 +8,6 @@ import {
   type InformationAtom,
 } from "@kaguya/schema";
 import {
-  continuityPolicySchema,
-  subjectiveStateSchema,
-  currentStateSchema,
-  activitySchema,
-  environmentResourceSchema,
-  internalSourceSchema,
-  continuityViewSchema,
   type ContinuityPolicy,
   type SubjectiveState,
   type CurrentState,

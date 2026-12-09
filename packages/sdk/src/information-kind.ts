@@ -77,7 +77,7 @@ export interface DefineInformationKindInput<
   readonly log: InformationLogPolicy<P>;
 }
 
-export interface InformationReferenceRuleInput {
+interface InformationReferenceRuleInput {
   readonly required: boolean;
   readonly multiple: boolean;
   readonly targetKinds?: readonly string[];
@@ -273,19 +273,6 @@ function assertJsonValue(schema: any, seen: Set<any>): void {
     case "transform":
       assertJsonValueOrObjectViaParse(schema, def, seen);
       return;
-    case "bigint":
-    case "date":
-    case "symbol":
-    case "undefined":
-    case "void":
-    case "file":
-    case "nan":
-    case "map":
-    case "set":
-    case "function":
-    case "promise":
-    case "custom":
-      throw new Error(`payload schema contains unsupported ${def.type} fields`);
     default:
       throw new Error(
         `payload schema contains unsupported ${String(def.type)} fields`,
@@ -467,7 +454,7 @@ function isNeverSchema(schema: any): boolean {
 }
 
 function isPlainJsonObject(value: unknown): value is JsonObject {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!z.util.isObject(value)) {
     return false;
   }
   return Object.getPrototypeOf(value) === Object.prototype;
@@ -493,11 +480,7 @@ function getEnumValue(def: any): unknown {
 function cloneAndValidateReferenceRules(
   references: Record<string, InformationReferenceRuleInput>,
 ): Readonly<Record<string, InformationReferenceRule>> {
-  if (
-    typeof references !== "object" ||
-    references === null ||
-    Array.isArray(references)
-  ) {
+  if (!z.util.isObject(references)) {
     throw new Error("reference rules must be an object");
   }
 
@@ -530,7 +513,6 @@ function cloneAndValidateReferenceRules(
       }
 
       const targetKindSet = new Set<string>();
-      const normalizedTargetKinds: string[] = [];
       for (const targetKind of targetKinds) {
         assertKindName(targetKind);
         if (targetKindSet.has(targetKind)) {
@@ -539,23 +521,17 @@ function cloneAndValidateReferenceRules(
           );
         }
         targetKindSet.add(targetKind);
-        normalizedTargetKinds.push(targetKind);
       }
-      clonedTargetKinds = Object.freeze(normalizedTargetKinds);
+      clonedTargetKinds = Object.freeze([...targetKindSet]);
     }
 
-    cloned[relation] = Object.freeze(
-      clonedTargetKinds === undefined
-        ? {
-            required: rule.required,
-            multiple: rule.multiple,
-          }
-        : {
-            required: rule.required,
-            multiple: rule.multiple,
-            targetKinds: clonedTargetKinds,
-          },
-    );
+    cloned[relation] = Object.freeze({
+      required: rule.required,
+      multiple: rule.multiple,
+      ...(clonedTargetKinds === undefined
+        ? {}
+        : { targetKinds: clonedTargetKinds }),
+    });
   }
 
   return Object.freeze(cloned);

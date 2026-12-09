@@ -14,7 +14,6 @@
 import {
   type DeepReadonly,
   freezeInformationAtom,
-  informationIdSchema,
   type InformationAtom,
   type JsonObject,
   z,

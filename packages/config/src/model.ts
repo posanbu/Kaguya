@@ -380,6 +380,17 @@ function safelyCloneJsonValue(
   }
 }
 
+function cloneJsonProperty(
+  value: object,
+  key: string,
+  ancestors: WeakSet<object>,
+): JsonValue | typeof invalidJsonValue {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor?.enumerable && "value" in descriptor
+    ? cloneJsonValue(descriptor.value, ancestors)
+    : invalidJsonValue;
+}
+
 function cloneJsonValue(
   value: unknown,
   ancestors: WeakSet<object>,
@@ -412,18 +423,7 @@ function cloneJsonValue(
     ancestors.add(value);
     try {
       for (let index = 0; index < value.length; index += 1) {
-        const descriptor = Object.getOwnPropertyDescriptor(
-          value,
-          String(index),
-        );
-        if (
-          descriptor === undefined ||
-          !descriptor.enumerable ||
-          !("value" in descriptor)
-        ) {
-          return invalidJsonValue;
-        }
-        const entry = cloneJsonValue(descriptor.value, ancestors);
+        const entry = cloneJsonProperty(value, String(index), ancestors);
         if (entry === invalidJsonValue) {
           return invalidJsonValue;
         }
@@ -446,15 +446,7 @@ function cloneJsonValue(
       if (typeof key !== "string") {
         return invalidJsonValue;
       }
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (
-        descriptor === undefined ||
-        !descriptor.enumerable ||
-        !("value" in descriptor)
-      ) {
-        return invalidJsonValue;
-      }
-      const entry = cloneJsonValue(descriptor.value, ancestors);
+      const entry = cloneJsonProperty(value, key, ancestors);
       if (entry === invalidJsonValue) {
         return invalidJsonValue;
       }

@@ -1,5 +1,4 @@
 /** 情境—行动契约的运行时校验。JSON Schema 由 scripts/export-situation-contract.ts 导出。 */
-/** 情境—行动契约的运行时校验。JSON Schema 由 scripts/export-situation-contract.ts 导出。 */
 import { mediaContentSegmentsSchema } from "./media-content.js";
 import type { JsonObject } from "./index.js";
 import type { EvidenceRecord } from "./situation-context.js";

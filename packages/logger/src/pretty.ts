@@ -10,18 +10,6 @@
  * Prompt 仅在既有 detail 记录中展开；模型失败的 Provider 状态、稳定原因和固定建议
  * 使用中文标签展示，外部文本的终端控制字符转义，所有续行显式缩进。
  */
-/**
- * 功能概述：把 Pino 已完成 serializer/redaction 的记录排成面向人的中文控制台日志。
- * 主要职责：createPrettyOptions 配置时间与级别；formatPrettyMessage 分离模块、摘要、正文、
- * 业务字段和 DAG 溯源；模块输入、领域输出和记忆通过 pretty-events.ts 选取主题，
- * pretty-panel.ts 按终端宽度画分区框，框内字段依据共享正文列宽优先完整折行；
- * supportsPrettyColors 尊重终端、NO_COLOR 与 TERM=dumb。
- * 代码库关系：由 index.ts 的同步 pretty 输出调用；展示词表对应 Server、AdapterHost、
- * ModuleHost 和 Information kind 的稳定事件码，未知模块、事件及字段原样显示。
- * 输入输出与副作用：纯函数，不读取业务载荷、不修改记录、不改变日志级别或 JSON 输出。
- * Prompt 仅在既有 detail 记录中展开；模型失败的 Provider 状态、稳定原因和固定建议
- * 使用中文标签展示，外部文本的终端控制字符转义，所有续行显式缩进。
- */
 import type { PrettyOptions } from "pino-pretty";
 import stringWidth from "string-width";
 
