@@ -16,6 +16,8 @@ import type {
   JsonValue,
 } from "@kaguya/schema";
 
+import { readOwnField as field } from "./inspection-domain-common.js";
+
 export type RequestBrowser = Extract<
   ModuleInspectionSurfaceV1["components"][number],
   { type: "model-request-browser" }
@@ -31,14 +33,6 @@ const terminalKinds = [
 ];
 const maxItems = 100;
 
-function field(value: unknown, path: string): unknown {
-  for (const key of path.split(".")) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, key))
-      return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value;
-}
 const string = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 const textAt = (value: unknown, path: string) => string(field(value, path));

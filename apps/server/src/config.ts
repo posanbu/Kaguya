@@ -18,6 +18,11 @@ import {
 } from "./napcat-capture-config.js";
 
 import {
+  isNapCatReconnectInterval,
+  NAPCAT_RECONNECT_DEFAULT_MS,
+} from "./napcat-config.js";
+
+import {
   runtimeConfigSchema,
   type RuntimeConfig,
   type UserConfigProfile,
@@ -95,7 +100,7 @@ export function createServerConfig(
   napcat: NapCatConfig = {
     enabled: false,
     adapterId: "napcat.qq.main",
-    reconnectMs: 3000,
+    reconnectMs: NAPCAT_RECONNECT_DEFAULT_MS,
   },
 ): ServerConfig {
   const result = runtimeConfigSchema.safeParse(profile.runtime);
@@ -140,7 +145,7 @@ export function inspectNapCatConfig(
     return {
       enabled: true,
       adapterId: "napcat.qq.main",
-      reconnectMs: 3000,
+      reconnectMs: NAPCAT_RECONNECT_DEFAULT_MS,
       configurationError: "configuration_invalid",
     };
   }
@@ -156,22 +161,16 @@ function readNapCatConfig(
     return {
       enabled: false,
       adapterId: "napcat.qq.main",
-      reconnectMs: 3000,
+      reconnectMs: NAPCAT_RECONNECT_DEFAULT_MS,
     };
   }
   const adapterId = "napcat.qq.main";
   const wsUrl = stringSetting(platform.settings.wsUrl);
   const selfId = stringSetting(platform.settings.selfId);
-  const reconnectMs = numberSetting(platform.settings.reconnectMs);
+  const reconnectMs = platform.settings.reconnectMs;
   const accessToken = stringSetting(platform.settings.accessToken);
   const capture = readCaptureSettings(platform.settings);
-  if (
-    wsUrl === undefined ||
-    reconnectMs === undefined ||
-    !Number.isInteger(reconnectMs) ||
-    reconnectMs < 100 ||
-    reconnectMs > 3_600_000
-  ) {
+  if (wsUrl === undefined || !isNapCatReconnectInterval(reconnectMs)) {
     throw new ServerRuntimeConfigurationError(
       "Selected Profile NapCat configuration is invalid",
     );
@@ -203,11 +202,5 @@ function optionalText(value: string | undefined): string | undefined {
 function stringSetting(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
-    : undefined;
-}
-
-function numberSetting(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
     : undefined;
 }

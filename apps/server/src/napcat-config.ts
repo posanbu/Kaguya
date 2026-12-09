@@ -20,7 +20,7 @@ export interface NapCatSettings extends NapCatCaptureSettings {
   readonly reconnectMs: number;
 }
 
-export interface NapCatStatus extends NapCatCaptureSettings {
+interface NapCatStatus extends NapCatCaptureSettings {
   readonly enabled: boolean;
   readonly wsUrl?: string;
   readonly hasAccessToken: boolean;
@@ -28,19 +28,28 @@ export interface NapCatStatus extends NapCatCaptureSettings {
   readonly reconnectMs: number;
 }
 
+export const NAPCAT_RECONNECT_MIN_MS = 100;
+export const NAPCAT_RECONNECT_MAX_MS = 3_600_000;
+export const NAPCAT_RECONNECT_DEFAULT_MS = 3000;
+
+export function isNapCatReconnectInterval(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= NAPCAT_RECONNECT_MIN_MS &&
+    value <= NAPCAT_RECONNECT_MAX_MS
+  );
+}
+
 export const defaultNapCatSettings: NapCatSettings = Object.freeze({
   enabled: false,
-  reconnectMs: 3000,
+  reconnectMs: NAPCAT_RECONNECT_DEFAULT_MS,
 });
 
 export function toNapCatStatus(settings: NapCatSettings): NapCatStatus {
   return {
-    enabled: settings.enabled,
-    ...(settings.wsUrl === undefined ? {} : { wsUrl: settings.wsUrl }),
+    ...publicNapCatSettings(settings),
     hasAccessToken: settings.accessToken !== undefined,
-    ...(settings.selfId === undefined ? {} : { selfId: settings.selfId }),
-    reconnectMs: settings.reconnectMs,
-    ...readCaptureSettings(settings as unknown as Record<string, unknown>),
   };
 }
 
@@ -49,14 +58,23 @@ export function toNapCatConfig(settings: NapCatSettings): NapCatConfig {
     throw new Error("WebSocket URL is required when NapCat is enabled");
   }
   return {
-    enabled: settings.enabled,
+    ...publicNapCatSettings(settings),
     adapterId: "napcat.qq.main",
-    ...(settings.wsUrl === undefined ? {} : { wsUrl: settings.wsUrl }),
     ...(settings.accessToken === undefined
       ? {}
       : { accessToken: settings.accessToken }),
-    ...(settings.selfId === undefined ? {} : { selfId: settings.selfId }),
-    reconnectMs: settings.reconnectMs,
+  };
+}
+
+function publicNapCatSettings(
+  settings: NapCatSettings,
+): Omit<NapCatSettings, "accessToken"> {
+  const { enabled, wsUrl, selfId, reconnectMs } = settings;
+  return {
+    enabled,
+    ...(wsUrl === undefined ? {} : { wsUrl }),
+    ...(selfId === undefined ? {} : { selfId }),
+    reconnectMs,
     ...readCaptureSettings(settings as unknown as Record<string, unknown>),
   };
 }
@@ -75,12 +93,7 @@ export function validateNapCatSettings(value: unknown): NapCatSettings {
     throw new Error("NapCat enabled must be a boolean");
   if (enabled && wsUrl === undefined)
     throw new Error("WebSocket URL is required when NapCat is enabled");
-  if (
-    typeof reconnectMs !== "number" ||
-    !Number.isInteger(reconnectMs) ||
-    reconnectMs < 100 ||
-    reconnectMs > 3_600_000
-  ) {
+  if (!isNapCatReconnectInterval(reconnectMs)) {
     throw new Error(
       "Reconnect interval must be an integer between 100 and 3600000",
     );

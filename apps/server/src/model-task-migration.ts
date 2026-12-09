@@ -11,7 +11,7 @@ type Row = {
   payload: Record<string, unknown>;
 };
 type Slot = { information_id: string; key: string };
-export interface ModelTaskMigrationReport {
+interface ModelTaskMigrationReport {
   readonly alreadyMigrated: boolean;
   readonly requests: number;
   readonly terminals: number;

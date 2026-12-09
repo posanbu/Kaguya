@@ -46,11 +46,7 @@ export async function cancellation(
     forwardedInformationId: forwarded?.id ?? null,
   };
 }
-export async function runSummary(
-  r: InspectionReader,
-  row: InspectionRow,
-  at: string,
-) {
+async function runSummary(r: InspectionReader, row: InspectionRow, at: string) {
   const terminal = row.stopped_id ? await r.fact(row.stopped_id) : undefined;
   return {
     runInformationId: row.run_id,
@@ -69,15 +65,18 @@ export async function runSummary(
 export function runInspection(d: DomainReader) {
   return {
     runs: (input: unknown) =>
-      d.read(input, "runs", async (r, q, meta, before, cursor) => {
+      d.read(input, "runs", async (r, q, meta, before, paginate) => {
         const facts = await r.facts(
-            ["agent.heavy.tool.run.v1"],
-            q.scope,
-            before,
-            q.limit + 1,
-          ),
-          page = facts.slice(0, q.limit),
-          items = [];
+          ["agent.heavy.tool.run.v1"],
+          q.scope,
+          before,
+          q.limit + 1,
+        );
+        const { page, nextCursor, truncated } = paginate(
+          facts,
+          (last) => last.position,
+        );
+        const items = [];
         for (const f of page) {
           const row = await r.run(f.id, q.scope);
           if (row) items.push(await runSummary(r, row, f.at));
@@ -85,9 +84,8 @@ export function runInspection(d: DomainReader) {
         return inspectionRunPageSchema.parse({
           ...meta,
           items,
-          nextCursor:
-            facts.length > q.limit ? cursor(page.at(-1)!.position) : null,
-          truncated: facts.length > q.limit,
+          nextCursor,
+          truncated,
         });
       }),
     run: (id: string, input: unknown) =>

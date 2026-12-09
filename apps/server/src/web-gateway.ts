@@ -21,7 +21,7 @@ export interface WebMessageGateway {
   ingest(input: WebInboundInput): void | Promise<void>;
 }
 
-export interface CreateWebMessageGatewayOptions {
+interface CreateWebMessageGatewayOptions {
   readonly adapterId: string;
   readonly ingress: InformationIngress;
   readonly logger: KaguyaLogger;

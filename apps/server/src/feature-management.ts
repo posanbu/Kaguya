@@ -1,16 +1,6 @@
 /**
- * 功能概述：管理须重启生效的 Memory/NapCat 期望配置，revision 防止并发覆盖。
- * 主要职责：toggle/updateNapCat/replaceUnlocked 在共享锁内验证、保存或回滚实例设置及插件树开关；
- * view 区分磁盘期望与当前生命周期。NapCat 采集参数沿用相同验证与 400 配置错误契约。
- * 代码库关系：管理 API 和配置应用共用此门面，committed 只回报磁盘状态，不启动采集或模型。
- * 输入输出与副作用：读写私有配置；恢复失败设置 degraded 状态，输出不包含 token。
- */
-/**
- * 功能概述：管理须重启生效的 Memory/NapCat 期望配置，revision 防止并发覆盖。
- * 主要职责：toggle/updateNapCat/replaceUnlocked 在共享锁内验证、保存或回滚实例设置及插件树开关；
- * view 区分磁盘期望与当前生命周期。NapCat 采集参数沿用相同验证与 400 配置错误契约。
- * 代码库关系：管理 API 和配置应用共用此门面，committed 只回报磁盘状态，不启动采集或模型。
- * 输入输出与副作用：读写私有配置；恢复失败设置 degraded 状态，输出不包含 token。
+ * 管理需重启或显式生效的功能配置（Memory 与 NapCat 开关及参数），在配置共享锁内以 revision 防止并发覆盖。
+ * 明确区分磁盘期望状态与当前运行状态，所有输出不含明文凭据。
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {
@@ -25,17 +15,17 @@ import {
   type NapCatSettings,
 } from "./napcat-config.js";
 
-export const FEATURE_IDS = ["memory.native", "adapter.napcat"] as const;
-export type FeatureId = (typeof FEATURE_IDS)[number];
+const FEATURE_IDS = ["memory.native", "adapter.napcat"] as const;
+type FeatureId = (typeof FEATURE_IDS)[number];
 
-export interface FeatureStatus {
+interface FeatureStatus {
   readonly id: FeatureId;
   readonly enabled: boolean;
   readonly active: boolean;
   readonly lifecycle: string;
   readonly blocker?: string;
 }
-export interface FeatureView {
+interface FeatureView {
   readonly revision: string;
   readonly features: readonly FeatureStatus[];
 }
@@ -123,38 +113,42 @@ export class FeatureManagement {
   ): Promise<FeatureView> {
     if (!FEATURE_IDS.includes(id as FeatureId))
       throw new FeatureManagementError(404, "feature_not_found");
-    return this.options.exclusive(async () => {
-      const current = await this.load();
-      if (revision !== this.revision(current))
-        throw new FeatureManagementError(409, "feature_configuration_changed");
-      const next = current.map((config) => {
-        if (config.definitionId === id) return { ...config, enabled };
-        return config;
-      });
-      await this.replaceUnlocked(current, next);
-      return this.view(await this.load());
-    });
+    return this.mutate(revision, (current) =>
+      current.map((config) =>
+        config.definitionId === id ? { ...config, enabled } : config,
+      ),
+    );
   }
   async updateNapCat(
     settings: NapCatSettings,
     revision: string,
   ): Promise<FeatureView> {
-    return this.options.exclusive(async () => {
-      const current = await this.load();
-      if (revision !== this.revision(current))
-        throw new FeatureManagementError(409, "feature_configuration_changed");
+    return this.mutate(revision, (current) => {
       let parsed: NapCatSettings;
       try {
         parsed = validateNapCatSettings(settings);
       } catch {
         throw new FeatureManagementError(400, "napcat_configuration_invalid");
       }
-      const next = current.map((config) => {
+      return current.map((config) => {
         if (config.definitionId !== "adapter.napcat") return config;
         const { enabled, ...rest } = parsed;
         return { ...config, enabled, settings: rest };
       });
-      await this.replaceUnlocked(current, next);
+    });
+  }
+
+  private mutate(
+    revision: string,
+    change: (
+      current: readonly ModuleInstanceConfig[],
+    ) => readonly ModuleInstanceConfig[],
+  ): Promise<FeatureView> {
+    return this.options.exclusive(async () => {
+      const current = await this.load();
+      if (revision !== this.revision(current))
+        throw new FeatureManagementError(409, "feature_configuration_changed");
+      await this.replaceUnlocked(current, change(current));
       return this.view(await this.load());
     });
   }

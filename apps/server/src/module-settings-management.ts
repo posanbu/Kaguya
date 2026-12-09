@@ -1,16 +1,6 @@
 /**
- * 功能概述：对持久化模块配置提供安全读取与并发替换，不接触运行实例。
- * 主要职责：ModuleSettingsManagement 从同一 settingsSchema 导出公开字段并验证磁盘/输入；
- * replace 在配置应用共享锁中重读版本，保留隐藏字段并拒绝只读更改，原子写入现有实例。
- * 代码库关系：Server 注入 Catalog、配置目录及 configuration.exclusive；HTTP 只消费安全 DTO。
- * 输入输出与副作用：HMAC revision 防止过期覆盖，错误仅返回受信字段路径与固定提示；不调用 apply。
- */
-/**
- * 功能概述：对持久化模块配置提供安全读取与并发替换，不接触运行实例。
- * 主要职责：ModuleSettingsManagement 从同一 settingsSchema 导出公开字段并验证磁盘/输入；
- * replace 在配置应用共享锁中重读版本，保留隐藏字段并拒绝只读更改，原子写入现有实例。
- * 代码库关系：Server 注入 Catalog、配置目录及 configuration.exclusive；HTTP 只消费安全 DTO。
- * 输入输出与副作用：HMAC revision 防止过期覆盖，错误仅返回受信字段路径与固定提示；不调用 apply。
+ * 提供持久化模块配置的只读投影与并发安全替换：基于各模块 `settingsSchema` 校验公开字段并保留隐藏配置，
+ * 在配置共享锁内通过 HMAC revision 防止过期覆盖，不直接切换运行实例。
  */
 import { createHmac, randomBytes } from "node:crypto";
 import {

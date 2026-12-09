@@ -1,23 +1,6 @@
 /**
- * Profile 投影和 replace 分别克隆两个方向的白名单，只合并这两个字段回隐藏 runtime。
- * 功能概述：本文件为 `apps/server` 提供异步 `ConfigurationManagement` 门面，
- * 负责在服务层把 `@kaguya/config` 的显式 Profile Registry 生命周期包装成
- * HTTP 与启动流程可复用的管理接口，并单独维护 selected Profile 的待应用状态。
- * 主要职责：`createConfigurationManagement` 在启动时先只读 `inspect` 仓库，
- * 缺失时执行一次 `bootstrap`，其余情况打开现有 Registry；返回对象的 `getRegistryStatus`
- * 暴露 selected Profile 的持久化 readiness，并在 selected Profile 已 ready 且
- * 当前进程存在待应用变更时兼容投影为 `restart_required`；`getProfile`
- * 公开 Profile 读取；`createProfile`/`replaceProfile`/`selectProfile`/`deleteProfile`
- * 分别映射到底层 manager 方法，并返回包含 `profile` 与 `restartRequired` 的
- * `ProfileMutationResult`，避免再次退回一次性聚合写入。
- * 代码库关系：本文件直接依赖 `@kaguya/config` 的 `FileUserConfigManager`、
- * readiness 类型和 Profile schema 类型，被 `server.ts` 在启动前创建并传给
- * HTTP 应用；Profile 路由消费这里的细粒度方法，而不是重新发明
- * 另一层配置编排逻辑。Profile 列表接口直接消费这里的 Registry 状态快照。
- * 输入输出与副作用：创建门面时可能在缺失仓库的根目录写入 v1 `default` Profile；
- * 后续公开 mutation 都会落盘到配置目录，但不会启动、重载或停止 Runtime/NapCat。
- * exclusive 与所有写接口共享串行锁，热应用期间不会交错保存；markApplied 仅在
- * Server 完整切换成功后清除待应用标记，读取接口仍可服务于切换期间的状态查询。
+ * 服务端 Profile Registry 异步管理门面，封装底层文件管理器与串行写锁（`exclusive`），
+ * 对外提供安全投影的 Profile 增删改查、选中切换与待应用状态追踪；所有写操作只落盘，不自动切换或重启运行中的宿主。
  */
 import type { ConfigurationApplicationStatus } from "./configuration-application.js";
 import {
@@ -49,7 +32,7 @@ export type ConfigurationRegistryStatus =
       readonly memoryInfrastructure?: MemoryInfrastructureSummary;
     });
 
-export interface MemoryInfrastructureSummary {
+interface MemoryInfrastructureSummary {
   readonly enabled: boolean;
   readonly databaseMode: "managed" | "external" | "unconfigured";
   readonly engine: "PostgreSQL 17";
@@ -60,12 +43,12 @@ export interface MemoryInfrastructureSummary {
   readonly storageLocation?: string;
 }
 
-export type EditableUserConfigProfile = Omit<UserConfigProfile, "runtime"> & {
+type EditableUserConfigProfile = Omit<UserConfigProfile, "runtime"> & {
   readonly inboundAllowlist: readonly string[];
   readonly outboundAllowlist: readonly string[];
 };
 
-export type EditableProfileReplacement = Omit<
+type EditableProfileReplacement = Omit<
   ReplaceUserConfigProfileInput,
   "runtime"
 > & {
@@ -73,7 +56,7 @@ export type EditableProfileReplacement = Omit<
   readonly outboundAllowlist: readonly string[];
 };
 
-export interface ProfileMutationResult {
+interface ProfileMutationResult {
   readonly profile: EditableUserConfigProfile;
   readonly restartRequired: boolean;
   readonly application?: ConfigurationApplicationStatus;
@@ -97,7 +80,7 @@ export interface ConfigurationManagement {
   >;
 }
 
-export interface RuntimeConfigurationManagement extends ConfigurationManagement {
+interface RuntimeConfigurationManagement extends ConfigurationManagement {
   getRuntimeProfile(profileId: string): Promise<UserConfigProfile>;
   exclusive<T>(operation: () => Promise<T>): Promise<T>;
   markApplied(): void;
@@ -226,32 +209,24 @@ export async function createConfigurationManagement(
       return writeNapCatModuleSettings(rootDir, settings);
     },
   };
+  const mutation =
+    <Args extends unknown[], Result extends object>(
+      operation: (...args: Args) => Promise<Result>,
+    ) =>
+    (...args: Args) =>
+      exclusive(async () => withStatus(await operation(...args)));
+
   return {
     ...management,
-    createProfile: (...args) =>
-      exclusive(async () =>
-        withStatus(await management.createProfile(...args)),
-      ),
-    replaceProfile: (...args) =>
-      exclusive(async () =>
-        withStatus(await management.replaceProfile(...args)),
-      ),
-    selectProfile: (...args) =>
-      exclusive(async () =>
-        withStatus(await management.selectProfile(...args)),
-      ),
-    deleteProfile: (...args) =>
-      exclusive(async () =>
-        withStatus(await management.deleteProfile(...args)),
-      ),
-    saveNapCatSettings: (...args) =>
-      exclusive(async () =>
-        withStatus(await management.saveNapCatSettings!(...args)),
-      ),
+    createProfile: mutation(management.createProfile),
+    replaceProfile: mutation(management.replaceProfile),
+    selectProfile: mutation(management.selectProfile),
+    deleteProfile: mutation(management.deleteProfile),
+    saveNapCatSettings: mutation(management.saveNapCatSettings!),
   };
 }
 
-export function projectMemoryInfrastructure(
+function projectMemoryInfrastructure(
   profile: UserConfigProfile,
 ): MemoryInfrastructureSummary {
   const runtime = profile.runtime;

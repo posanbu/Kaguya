@@ -12,6 +12,8 @@ import type {
   JsonValue,
   ModuleInspectionSurfaceV1,
 } from "@kaguya/schema";
+import { readOwnField } from "./inspection-domain-common.js";
+
 export type RecordBrowser = Extract<
   ModuleInspectionSurfaceV1["components"][number],
   { type: "record-browser" }
@@ -22,13 +24,7 @@ function field(atom: Atom, path: string): JsonValue | undefined {
   if (path === "occurredAt" || path === "informationId") return atom[path];
   if (path === "source")
     return (atom.payload.source ?? atom.source) as JsonValue;
-  let value: unknown = atom.payload;
-  for (const key of path.split(".")) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, key))
-      return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value as JsonValue | undefined;
+  return readOwnField(atom.payload, path) as JsonValue | undefined;
 }
 function fields(atom: Atom, declaration: { path: string; label: string }[]) {
   return declaration.flatMap(({ path, label }) => {

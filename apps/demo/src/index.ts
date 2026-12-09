@@ -29,7 +29,7 @@ import {
 } from "@kaguya/platform-adapters";
 import { KaguyaRuntime } from "@kaguya/runtime";
 
-export interface RunDemoOptions {
+interface RunDemoOptions {
   readonly database: KaguyaDatabase;
   readonly moduleConfigs: readonly FirstPartyModuleInstanceConfig[];
   readonly writeLine?: (line: string) => void;
@@ -177,12 +177,6 @@ async function main(): Promise<void> {
   } finally {
     await database.close();
   }
-}
-
-function readDemoConfigRoot(
-  environment: NodeJS.ProcessEnv = process.env,
-): string {
-  return environment.KAGUYA_CONFIG_ROOT?.trim() || defaultConfigRoot;
 }
 
 if (process.argv[1] !== undefined) {

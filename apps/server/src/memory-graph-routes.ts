@@ -45,12 +45,11 @@ export function registerMemoryGraphRoutes(
     } catch (error) {
       if (error instanceof NativeMemoryError)
         return reply.code(error.status).send({ error: { code: error.code } });
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "23505"
-      )
+      const sqlState =
+        typeof error === "object" && error !== null && "code" in error
+          ? error.code
+          : undefined;
+      if (sqlState === "23505")
         return reply
           .code(409)
           .send({ error: { code: "memory_summary_conflict" } });
@@ -60,12 +59,7 @@ export function registerMemoryGraphRoutes(
           .send({ error: { code: "invalid_memory_input" } });
       if (error instanceof GraphRequestError)
         return reply.code(error.status).send({ error: { code: error.code } });
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "23503"
-      )
+      if (sqlState === "23503")
         return reply
           .code(409)
           .send({ error: { code: "memory_endpoint_missing" } });
