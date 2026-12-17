@@ -1,10 +1,5 @@
 /** 持续活动的应用流程。复用 Model Task、Memory、观察、工具循环和 one-shot。 */
-import {
-  z,
-  type DeepReadonly,
-  type InformationAtom,
-  type JsonObject,
-} from "@kaguya/schema";
+import { z, type DeepReadonly, type InformationAtom } from "@kaguya/schema";
 import {
   actionOutcomeSchema,
   continuityCapability,
@@ -46,7 +41,7 @@ import {
 } from "../lifecycle/pulse.js";
 import { publishInternalMemory } from "./memory.js";
 
-export const continuitySettingsSchema = z
+const continuitySettingsSchema = z
   .object({
     autonomous: z.boolean().default(false).meta({
       title: "自主运行",
@@ -115,7 +110,7 @@ const appraisalOutput = z
       .default([]),
   })
   .strict();
-export const continuityChoiceOutputSchema = z
+const continuityChoiceOutputSchema = z
   .object({
     action: z.enum(["wait", "create", "continue", "abandon"]),
     activityId: z.string().nullable(),
@@ -175,7 +170,7 @@ const executionOutput = z
     checkAfterMs: z.number().int().min(60000).max(86400000),
   })
   .strict();
-export const continuityCycleKind = defineInformationKind({
+const continuityCycleKind = defineInformationKind({
   kind: "agent.continuity.cycle.v1",
   displayName: "活动检查结果",
   description: "保存活动检查终态，不把模型完成当成执行完成。",
@@ -512,6 +507,21 @@ export function createContinuityModule(
           }
         }
       };
+      async function hasPersona(context: InformationModuleHandlerContext) {
+        const self = await context.use(nativeMemoryCapability).prepare({
+          scope: "shared",
+          owners: ["self:kaguya"],
+          asOf: context.now().toISOString(),
+          query: "",
+        });
+        return self.fixed.some(
+          (n) =>
+            n.metadata.locked ||
+            n.metadata.tags.includes(
+              stableId("persona-content", options.identity.persona),
+            ),
+        );
+      }
       const cycle = async (
         atom: DeepReadonly<InformationAtom>,
         context: InformationModuleHandlerContext,
@@ -524,6 +534,14 @@ export function createContinuityModule(
           )
         )
           return;
+        const scheduleCurrent = async (delayMs: number) =>
+          schedule(
+            context,
+            atom.informationId,
+            (await access.read(agentId, scope))!,
+            delayMs,
+            scope,
+          );
         let activity: Activity | undefined;
         let status: "completed" | "waiting" | "superseded" | "failed" =
           "waiting";
@@ -541,22 +559,7 @@ export function createContinuityModule(
             (view.activities.some((a) => a.inFlight) && !recovery)
           )
             return;
-          const self = await context.use(nativeMemoryCapability).prepare({
-            scope: "shared",
-            owners: ["self:kaguya"],
-            asOf: context.now().toISOString(),
-            query: "",
-          });
-          if (
-            !self.fixed.some(
-              (n) =>
-                n.metadata.locked ||
-                n.metadata.tags.includes(
-                  stableId("persona-content", options.identity.persona),
-                ),
-            )
-          )
-            return;
+          if (!(await hasPersona(context))) return;
           if (!view.budget.remaining && !recovery) {
             await schedule(context, atom.informationId, view, 60000, scope);
             return;
@@ -595,13 +598,7 @@ export function createContinuityModule(
           const choice = continuityChoiceOutputSchema.parse(result.output);
           if (choice.action === "wait") {
             reason = choice.reason;
-            await schedule(
-              context,
-              atom.informationId,
-              (await access.read(agentId, scope))!,
-              choice.checkAfterMs,
-              scope,
-            );
+            await scheduleCurrent(choice.checkAfterMs);
             return;
           }
           if (choice.action === "create") {
@@ -927,13 +924,7 @@ export function createContinuityModule(
           });
           status = completed ? "completed" : "waiting";
           reason = output.summary;
-          await schedule(
-            context,
-            atom.informationId,
-            (await access.read(agentId, scope))!,
-            output.checkAfterMs,
-            scope,
-          );
+          await scheduleCurrent(output.checkAfterMs);
         } catch (error) {
           if (
             context.signal.aborted ||
@@ -979,13 +970,7 @@ export function createContinuityModule(
               });
           }
           if (status === "failed" || reason === "autonomous-budget-exhausted")
-            await schedule(
-              context,
-              atom.informationId,
-              (await access.read(agentId, scope))!,
-              300000,
-              scope,
-            );
+            await scheduleCurrent(300000);
         } finally {
           if (!recoverable && !context.signal.aborted) {
             const view = await access.read(agentId, scope);
@@ -1171,23 +1156,7 @@ export function createContinuityModule(
               retryDelayMs: 5000,
             },
             async (atom, context) => {
-              const existing = await context
-                .use(nativeMemoryCapability)
-                .prepare({
-                  scope: "shared",
-                  owners: ["self:kaguya"],
-                  asOf: context.now().toISOString(),
-                  query: "",
-                });
-              if (
-                !existing.fixed.some(
-                  (n) =>
-                    n.metadata.locked ||
-                    n.metadata.tags.includes(
-                      stableId("persona-content", options.identity.persona),
-                    ),
-                )
-              ) {
+              if (!(await hasPersona(context))) {
                 const source = {
                   agentId,
                   scope: "shared",

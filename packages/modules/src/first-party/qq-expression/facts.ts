@@ -4,21 +4,12 @@
  * selectionRequested 冻结草稿、候选 ID 与输入；不把二进制或远程地址发送给模型。
  * 所有事实沿 Core 引用去重与审计，不依赖 Persona、Memory 或其他学习模块。
  */
-/**
- * 功能概述：QQ 表情插件独占的收藏、语义推断与选择契约。
- * collected 持久化可重发素材及冻结来源；learned 仅表示上下文推断，未知不参与候选。
- * selectionRequested 冻结草稿、候选 ID 与输入；不把二进制或远程地址发送给模型。
- * 所有事实沿 Core 引用去重与审计，不依赖 Persona、Memory 或其他学习模块。
- */
+import { contextReference } from "../kinds/shared.js";
 import { z, outboundExpressionSchema } from "@kaguya/schema";
 import { defineInformationKind } from "@kaguya/sdk";
 const refs = {
   "core:caused-by": { required: true, multiple: false },
-  "core:context": {
-    required: true,
-    multiple: false,
-    targetKinds: ["core.runtime.context"],
-  },
+  "core:context": contextReference,
   "core:uses-context": { required: true, multiple: true },
 } as const;
 export const collected = defineInformationKind({

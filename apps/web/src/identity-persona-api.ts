@@ -1,5 +1,5 @@
 import { z } from "@kaguya/schema";
-import { GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { readErrorCode, requestAuthenticated } from "./api.js";
 
 const viewSchema = z.strictObject({
   templateId: z.enum([
@@ -24,27 +24,28 @@ export async function requestIdentityPersonaTemplate(
   kind: IdentityResourceKind = "persona",
   change?: { revision: string; content?: string; restore?: boolean },
 ): Promise<IdentityPersonaTemplateView> {
-  const response = await fetch(`/api/v1/identity/${kind}-template`, {
-    method: change ? (change.restore ? "DELETE" : "PUT") : "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  const response = await requestAuthenticated(
+    token,
+    `/api/v1/identity/${kind}-template`,
+    {
+      method: change ? (change.restore ? "DELETE" : "PUT") : "GET",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      ...(change
+        ? {
+            body: JSON.stringify({
+              revision: change.revision,
+              ...(change.restore ? {} : { content: change.content }),
+            }),
+          }
+        : {}),
     },
-    ...(change
-      ? {
-          body: JSON.stringify({
-            revision: change.revision,
-            ...(change.restore ? {} : { content: change.content }),
-          }),
-        }
-      : {}),
-  });
-  if (response.status === 401)
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
+  );
   const body = await response.json();
   if (!response.ok)
     throw new Error(
-      body.error?.code === "templates_changed"
+      readErrorCode(body) === "templates_changed"
         ? "身份模板已被其他操作修改；草稿已保留，请重新读取。"
         : "身份模板操作失败，请检查内容或管理认证。",
     );

@@ -69,11 +69,6 @@
 .developer-filters label {
   flex: 1 1 170px;
 }
-.module-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-  gap: 20px;
-}
 .developer-card {
   border: 1px solid var(--kaguya-line);
   border-radius: 12px;
@@ -331,9 +326,9 @@
   color: var(--kaguya-ink);
   background: var(--kaguya-paper);
   text-decoration: none;
-}
-.module-entry:hover {
-  border-color: var(--kaguya-coral);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 .module-entry:focus-visible,
 .module-details a:focus-visible {
@@ -505,11 +500,6 @@
   background: var(--kaguya-paper);
   color: var(--kaguya-ink);
   box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
-}
-.module-entry {
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
 }
 .module-entry:hover {
   border-color: var(--kaguya-coral);

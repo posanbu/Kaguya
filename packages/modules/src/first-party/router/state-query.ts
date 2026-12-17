@@ -30,9 +30,13 @@ export async function hydrateCandidate(
     atoms: readonly DeepReadonly<InformationAtom>[],
   ) => readonly DeepReadonly<InformationAtom>[],
 ) {
-  remember(
-    await related(ledger, candidate.informationId, "core:context", "outgoing"),
-  );
+  const readRelated = async (
+    from: string,
+    relation: string,
+    direction: "outgoing" | "incoming",
+    limit?: number,
+  ) => remember(await related(ledger, from, relation, direction, limit));
+  await readRelated(candidate.informationId, "core:context", "outgoing");
   const payload = candidate.payload as any;
   const inbounds = remember(
     await ledger.find({
@@ -57,35 +61,26 @@ export async function hydrateCandidate(
   for (const inbound of inbounds) {
     await hydrateIdentityEntities(ledger, inbound, remember);
   }
-  const candidateStatuses = remember(
-    await related(
-      ledger,
-      candidate.informationId,
-      "core:status-of",
-      "incoming",
-      10,
-    ),
+  const candidateStatuses = await readRelated(
+    candidate.informationId,
+    "core:status-of",
+    "incoming",
+    10,
   );
   for (const observation of candidateStatuses.filter(
     (atom) => atom.kind === attentionArousalCompletedInformationKind.kind,
   ))
-    remember(
-      await related(
-        ledger,
-        observation.informationId,
-        "core:uses-context",
-        "outgoing",
-        10,
-      ),
-    );
-  const candidateLinks = remember(
-    await related(
-      ledger,
-      candidate.informationId,
-      "agent:turn-candidate",
-      "incoming",
+    await readRelated(
+      observation.informationId,
+      "core:uses-context",
+      "outgoing",
       10,
-    ),
+    );
+  const candidateLinks = await readRelated(
+    candidate.informationId,
+    "agent:turn-candidate",
+    "incoming",
+    10,
   );
   const ownClaims = candidateLinks.filter(
     (a) => a.kind === turnClaimedInformationKind.kind,
@@ -119,61 +114,33 @@ export async function hydrateCandidate(
     }),
   );
   for (const claim of uniqueAtoms([...claims, ...ownClaims])) {
-    remember(
-      await related(
-        ledger,
-        claim.informationId,
-        "agent:turn-claim",
-        "incoming",
-        100,
-      ),
-    );
-    const recoveryInputs = remember(
-      await related(
-        ledger,
-        claim.informationId,
-        "core:uses-context",
-        "outgoing",
-        1000,
-      ),
+    await readRelated(claim.informationId, "agent:turn-claim", "incoming", 100);
+    const recoveryInputs = await readRelated(
+      claim.informationId,
+      "core:uses-context",
+      "outgoing",
+      1000,
     );
     for (const inbound of recoveryInputs)
       await hydrateIdentityEntities(ledger, inbound, remember);
 
-    const claimCandidates = remember(
-      await related(
-        ledger,
-        claim.informationId,
-        "agent:turn-candidate",
-        "outgoing",
-      ),
+    const claimCandidates = await readRelated(
+      claim.informationId,
+      "agent:turn-candidate",
+      "outgoing",
     );
-    remember(
-      await related(
-        ledger,
-        claim.informationId,
+    await readRelated(claim.informationId, "core:status-of", "incoming", 10);
+    for (const claimedCandidate of claimCandidates) {
+      await readRelated(
+        claimedCandidate.informationId,
+        "core:context",
+        "outgoing",
+      );
+      await readRelated(
+        claimedCandidate.informationId,
         "core:status-of",
         "incoming",
         10,
-      ),
-    );
-    for (const claimedCandidate of claimCandidates) {
-      remember(
-        await related(
-          ledger,
-          claimedCandidate.informationId,
-          "core:context",
-          "outgoing",
-        ),
-      );
-      remember(
-        await related(
-          ledger,
-          claimedCandidate.informationId,
-          "core:status-of",
-          "incoming",
-          10,
-        ),
       );
     }
   }

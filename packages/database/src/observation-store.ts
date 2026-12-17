@@ -8,6 +8,7 @@
  */
 import { nativeMemorySnapshotSchema } from "@kaguya/schema";
 import { canonicalMemorySourceId } from "@kaguya/memory";
+import { snapshotNodes } from "./native-memory-proof.js";
 import { readMemoryView } from "./native-memory-history.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -30,6 +31,33 @@ import {
   type ObservationProgress,
 } from "@kaguya/sdk";
 import type { SqlDatabase, SqlTransaction } from "./driver.js";
+
+async function lockObservationStream(tx: SqlTransaction, id: string) {
+  const stream = (
+    await tx.query<{ stream_id: string }>(
+      "SELECT stream_id FROM information_observations WHERE observation_id=$1",
+      [id],
+    )
+  ).rows[0];
+  if (!stream) throw new ObservationConflictError();
+  await tx.query(
+    "SELECT stream_id FROM information_observation_progress WHERE stream_id=$1 FOR UPDATE",
+    [stream.stream_id],
+  );
+  return stream.stream_id;
+}
+
+async function recordAttempt(
+  tx: SqlTransaction,
+  id: string,
+  event: "deferred" | "superseded" | "failed",
+  detail: Record<string, string>,
+) {
+  await tx.query(
+    "INSERT INTO information_observation_attempts(observation_id,event,detail) VALUES($1,$2,$3::jsonb)",
+    [id, event, JSON.stringify(detail)],
+  );
+}
 
 type SnapshotRow = {
   observation_id: string;
@@ -140,8 +168,7 @@ export class PostgresObservationStore implements ObservationAccess {
       ...input.address,
       ...(input.senderId ? { senderId: input.senderId } : {}),
     };
-    const sceneId = sceneIdentity(input.address),
-      streamId = identity(contract);
+    const streamId = identity(contract);
     return this.db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,168))", [
         legacyHeartbeatScope(input.address),
@@ -302,11 +329,10 @@ export class PostgresObservationStore implements ObservationAccess {
       )
         throw new ObservationConflictError();
       const memory = nativeMemorySnapshotSchema.parse(row.payload.memory);
-      const revisions = [
-        ...memory.fixed,
-        ...memory.recalled.map((r) => r.node),
-        ...(memory.personCandidates ?? []).map((p) => p.summary),
-      ].map((n) => ({ id: n.id, revision: n.metadata.revision }));
+      const revisions = snapshotNodes(memory).map((n) => ({
+        id: n.id,
+        revision: n.metadata.revision,
+      }));
       const canonical = (v: { id: string; revision: number }[]) =>
         JSON.stringify([...v].sort((a, b) => a.id.localeCompare(b.id)));
       if (
@@ -410,11 +436,7 @@ export class PostgresObservationStore implements ObservationAccess {
       throw new ObservationConflictError();
     const memory = content.data.memory;
     const revisions = new Map<string, number>();
-    for (const n of [
-      ...(memory?.fixed ?? []),
-      ...(memory?.recalled ?? []).map((r) => r.node),
-      ...(memory?.personCandidates ?? []).map((p) => p.summary),
-    ]) {
+    for (const n of snapshotNodes(memory)) {
       if (revisions.has(n.id) && revisions.get(n.id) !== n.metadata.revision)
         throw new ObservationConflictError();
       revisions.set(n.id, n.metadata.revision);
@@ -486,7 +508,6 @@ export class PostgresObservationStore implements ObservationAccess {
       throw new ObservationConflictError();
     const rows = (
       await tx.query<{
-        information_id: string;
         source: {
           ownerId: string;
           participants?: { ownerId: string | null }[];
@@ -563,15 +584,7 @@ export class PostgresObservationStore implements ObservationAccess {
   async finish(id: string, result: string): Promise<ObservationSnapshot> {
     informationIdSchema.parse(result);
     return this.db.transaction(async (tx) => {
-      const lock = await tx.query<{ stream_id: string }>(
-        `SELECT stream_id FROM information_observations WHERE observation_id=$1`,
-        [id],
-      );
-      if (!lock.rows[0]) throw new ObservationConflictError();
-      await tx.query(
-        `SELECT stream_id FROM information_observation_progress WHERE stream_id=$1 FOR UPDATE`,
-        [lock.rows[0].stream_id],
-      );
+      const streamId = await lockObservationStream(tx, id);
       const current = (await this.readIn(tx, id))!;
       if (current.status === "completed") {
         if (current.resultInformationId !== result)
@@ -630,7 +643,7 @@ export class PostgresObservationStore implements ObservationAccess {
       // Only adjacent successful ranges can extend the continuous watermark.
       const head = await tx.query<{ through_position: string }>(
         `SELECT through_position::text FROM information_observation_progress WHERE stream_id=$1`,
-        [lock.rows[0].stream_id],
+        [streamId],
       );
       let through = head.rows[0]!.through_position;
       let latest: string | null = null;
@@ -640,7 +653,7 @@ export class PostgresObservationStore implements ObservationAccess {
           through_position: string;
         }>(
           `SELECT observation_id,through_position::text FROM information_observations WHERE stream_id=$1 AND after_position=$2::bigint AND status='completed'`,
-          [lock.rows[0].stream_id, through],
+          [streamId, through],
         );
         if (!next.rows[0]) break;
         through = next.rows[0].through_position;
@@ -649,7 +662,7 @@ export class PostgresObservationStore implements ObservationAccess {
       await tx.query(
         `UPDATE information_observation_progress SET through_position=$2::bigint,
         latest_observation_id=COALESCE($3,latest_observation_id),revision=revision+1 WHERE stream_id=$1`,
-        [lock.rows[0].stream_id, through, latest],
+        [streamId, through, latest],
       );
       return (await this.readIn(tx, id))!;
     });
@@ -745,10 +758,7 @@ export class PostgresObservationStore implements ObservationAccess {
         [id, until, scheduleInformationId],
       );
       if (!changed.rowCount) throw new ObservationConflictError();
-      await tx.query(
-        `INSERT INTO information_observation_attempts(observation_id,event,detail) VALUES($1,'deferred',$2::jsonb)`,
-        [id, JSON.stringify({ until, scheduleInformationId })],
-      );
+      await recordAttempt(tx, id, "deferred", { until, scheduleInformationId });
     });
   }
   async replace(
@@ -760,16 +770,7 @@ export class PostgresObservationStore implements ObservationAccess {
     if (!operationKey || operationKey.length > 1000)
       throw new ObservationConflictError();
     return this.db.transaction(async (tx) => {
-      const row = await tx.query<{ stream_id: string }>(
-        `SELECT stream_id FROM information_observations WHERE observation_id=$1`,
-        [id],
-      );
-      if (!row.rows[0]) throw new ObservationConflictError();
-      const streamId = row.rows[0].stream_id;
-      await tx.query(
-        `SELECT 1 FROM information_observation_progress WHERE stream_id=$1 FOR UPDATE`,
-        [streamId],
-      );
+      const streamId = await lockObservationStream(tx, id);
       const replay = await tx.query<SnapshotRow>(
         snapshotSelect + ` WHERE o.stream_id=$1 AND o.operation_key=$2`,
         [streamId, operationKey],
@@ -808,25 +809,14 @@ export class PostgresObservationStore implements ObservationAccess {
         `UPDATE information_observations SET replacement_observation_id=$2 WHERE observation_id=$1`,
         [id, replacement],
       );
-      await tx.query(
-        `INSERT INTO information_observation_attempts(observation_id,event,detail) VALUES($1,'superseded',$2::jsonb)`,
-        [id, JSON.stringify({ replacement })],
-      );
+      await recordAttempt(tx, id, "superseded", { replacement });
       return (await this.readIn(tx, replacement))!;
     });
   }
   async supersede(id: string, replacement: string): Promise<void> {
     if (id === replacement) throw new ObservationConflictError();
     await this.db.transaction(async (tx) => {
-      const owner = await tx.query<{ stream_id: string }>(
-        `SELECT stream_id FROM information_observations WHERE observation_id=$1`,
-        [id],
-      );
-      if (!owner.rows[0]) throw new ObservationConflictError();
-      await tx.query(
-        `SELECT 1 FROM information_observation_progress WHERE stream_id=$1 FOR UPDATE`,
-        [owner.rows[0].stream_id],
-      );
+      await lockObservationStream(tx, id);
       const changed = await tx.query(
         `UPDATE information_observations o SET replacement_observation_id=$2
         FROM information_observations r WHERE o.observation_id=$1 AND r.observation_id=$2 AND o.status <> 'completed'
@@ -836,10 +826,7 @@ export class PostgresObservationStore implements ObservationAccess {
         [id, replacement],
       );
       if (!changed.rowCount) throw new ObservationConflictError();
-      await tx.query(
-        `INSERT INTO information_observation_attempts(observation_id,event,detail) VALUES($1,'superseded',$2::jsonb)`,
-        [id, JSON.stringify({ replacement })],
-      );
+      await recordAttempt(tx, id, "superseded", { replacement });
     });
   }
   async fail(id: string, errorCode: string): Promise<void> {
@@ -855,10 +842,7 @@ export class PostgresObservationStore implements ObservationAccess {
       );
       if (!changed.rowCount) throw new ObservationConflictError();
       if (changed.rows[0]?.status !== "completed")
-        await tx.query(
-          `INSERT INTO information_observation_attempts(observation_id,event,detail) VALUES($1,'failed',$2::jsonb)`,
-          [id, JSON.stringify({ errorCode })],
-        );
+        await recordAttempt(tx, id, "failed", { errorCode });
     });
   }
 

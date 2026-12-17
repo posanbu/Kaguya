@@ -16,6 +16,36 @@ import {
 } from "@kaguya/database";
 import { createInspectionRedactor } from "./inspection-redaction.js";
 
+export function readOwnField(value: unknown, path: string): unknown {
+  for (const key of path.split(".")) {
+    if (!value || typeof value !== "object" || !Object.hasOwn(value, key))
+      return undefined;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return value;
+}
+
+type Paginate = <Row>(
+  rows: readonly Row[],
+  position: (last: Row) => string,
+) => { page: Row[]; truncated: boolean; nextCursor: string | null };
+
+function pageFromRows<Row>(
+  rows: readonly Row[],
+  limit: number,
+  position: (last: Row) => string,
+  encode: (before: string) => string,
+) {
+  const page = rows.slice(0, limit);
+  const truncated = rows.length > limit;
+  // Advance past consumed storage rows even when some rows have no visible projection.
+  return {
+    page,
+    truncated,
+    nextCursor: truncated ? encode(position(page.at(-1)!)) : null,
+  };
+}
+
 export class InspectionDomainError extends Error {
   constructor(
     readonly status: number,
@@ -58,7 +88,7 @@ export async function serialMap<T, R>(
   for (const item of items) result.push(await fn(item));
   return result;
 }
-export function addressScope(address: any): string | null {
+function addressScope(address: any): string | null {
   const a = object(address),
     d = object(a.destination);
   return typeof a.platform === "string" &&
@@ -72,7 +102,7 @@ export function addressScope(address: any): string | null {
       ])
     : null;
 }
-export function factScope(fact: InspectionFact): string | null {
+function factScope(fact: InspectionFact): string | null {
   const p = fact.payload;
   return (
     text(p.scope) ??
@@ -188,7 +218,7 @@ export async function reference(
         : ("missing-or-denied" as const),
   };
 }
-export function safeContent(
+function safeContent(
   redact: (v: unknown) => JsonValue,
   input: unknown,
   provedMemory = false,
@@ -310,7 +340,7 @@ export class DomainReader {
         directory?: { limit: number; truncated: boolean };
       },
       before: string | null,
-      cursor: (before: string) => string,
+      paginate: Paginate,
     ) => Promise<T>,
   ) {
     if (!this.database)
@@ -378,6 +408,8 @@ export class DomainReader {
             createHmac("sha256", this.key).update(body).digest("base64url")
           );
         };
+        const paginate: Paginate = (rows, position) =>
+          pageFromRows(rows, q.limit, position, cursor);
         return this.finish(
           await fn(
             r,
@@ -392,7 +424,7 @@ export class DomainReader {
                 : {}),
             },
             saved?.before ?? null,
-            cursor,
+            paginate,
           ),
         );
       },

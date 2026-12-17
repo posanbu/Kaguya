@@ -1,17 +1,9 @@
 /**
- * inspectReceipt 复用正式回执证明校验，仅读已认证管理端提供的只读事务，不签发执行授权或加行锁。
- * register/readReceipt 可复用宿主已持有的事务，供原生工具绑定与 Memory 桥接在同锁下最终验证。
- * 功能概述：持久保存行动身份、授权、取消、执行 claim 和回执，原子裁决副作用开始资格。
- * 主要职责：register 固定参数；admit 在 Memory 锁→action 行之后重验依据和授权；
- * finish 追加结果/核对事实，unknown 可澄清；intervene/invalidateRun/revoke 保留停止来源。
- * 代码库关系：Runtime ActionExecutor 独占 provider I/O，模块只能经 SDK 端口访问；
- * prepareActionSchema 增量建表，所有事实通过标准 appendInformationAtom 进入持久订阅/outbox。
- * prepareDelivery 保留失效 observation 的原身份，禁止降级 legacy；消息有效期从持久入队时刻计算。
- * 消息桥接可登记已经失效的宿主 intent，再由 admission 保存拒绝证据；普通工具 register 仍立即拒绝。
- * 输入输出与副作用：事务使用 READ COMMITTED，外部调用在提交后；lease 失效拒绝旧提交，
- * canInvoke 在调用前重新校验授权、冻结依赖与期限；started 恢复只产生 unknown，不重发。
- * 唯一事实与稳定操作身份不承诺外部 exactly-once。
+ * 持久化管理外部行动的完整生命周期：登记意图（register）、在 READ COMMITTED 事务内结合最新记忆与授权
+ * 裁决执行资格（admit）、事务外调用完成后落盘回执（finish），以及人工干预、取消与撤销。
+ * 通过稳定操作身份与唯一事实保证可追溯性，不假定外部系统具备 exactly-once；中断后未确认的执行记录为 unknown 等待核对。
  */
+import { memoryScope } from "@kaguya/memory";
 import { createHash, randomUUID } from "node:crypto";
 import {
   actionDecisionSchema,
@@ -25,14 +17,24 @@ import {
   type ActionReceipt,
   type ActionIntervention,
 } from "@kaguya/sdk";
-import { freezeInformationAtom, informationAtomSchema } from "@kaguya/schema";
 import { type InformationClaim } from "@kaguya/engine";
 import { assertClaimInTransaction } from "./reliable-repository.js";
 import { loadActionProofContext } from "./action-proof-context.js";
 import { checkActionDependencies } from "./action-dependencies.js";
 import { continuityDeliveryProof } from "./continuity-delivery-proof.js";
-import { appendInformationAtom } from "./information-repository.js";
+import { appendRegisteredFact } from "./information-repository.js";
 import type { SqlDatabase, SqlTransaction } from "./driver.js";
+
+export function withActionLock<T>(
+  db: SqlDatabase,
+  run: (tx: SqlTransaction) => Promise<T>,
+) {
+  return db.transaction(async (tx) => {
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    await tx.query("SELECT pg_advisory_xact_lock(7149321)");
+    return run(tx);
+  });
+}
 
 export function actionDigest(value: unknown): string {
   const canonical = (v: any): any =>
@@ -140,11 +142,7 @@ export async function prepareActionSchema(db: SqlDatabase) {
 export class PostgresActionStore {
   constructor(private readonly db: SqlDatabase) {}
   private async transaction<T>(run: (tx: SqlTransaction) => Promise<T>) {
-    return this.db.transaction(async (tx) => {
-      await tx.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-      await tx.query("SELECT pg_advisory_xact_lock(7149321)");
-      return run(tx);
-    });
+    return withActionLock(this.db, run);
   }
   private async row(
     tx: SqlTransaction,
@@ -169,14 +167,11 @@ export class PostgresActionStore {
     refs: string[],
     id: string = randomUUID(),
   ) {
-    await tx.query(
-      "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-      [kind],
-    );
-    const atom = freezeInformationAtom(
-      informationAtomSchema.parse({
+    await appendRegisteredFact(
+      tx,
+      kind,
+      () => ({
         informationId: id,
-        kind,
         occurredAt: new Date().toISOString(),
         source: "runtime:action",
         payload,
@@ -185,10 +180,8 @@ export class PostgresActionStore {
           informationId,
         })),
       }),
+      [{ relation: "core:uses-context", required: false, multiple: true }],
     );
-    await appendInformationAtom(tx, atom, [
-      { relation: "core:uses-context", required: false, multiple: true },
-    ]);
     return id;
   }
   /** 宿主授权入口不在 ActionAccess 中；模型只能引用已经存在的精确 grant。 */
@@ -353,13 +346,7 @@ export class PostgresActionStore {
       o.scene_id !== i.sceneId
     )
       throw new Error("action-observation-mismatch");
-    const d = o.contract.address.destination;
-    const scope = JSON.stringify([
-      o.contract.address.platform,
-      o.contract.address.adapterId,
-      d.kind,
-      d.userId ?? d.groupId ?? d.conversationId ?? null,
-    ]);
+    const scope = memoryScope(o.contract.address);
     if (scope !== i.scope) throw new Error("action-scope-denied");
     const decision = (
       await tx.query<{ kind: string; payload: any }>(
@@ -587,13 +574,7 @@ export class PostgresActionStore {
       adapterId: p.adapterId,
       destination: p.destination,
     };
-    const d = source.destination;
-    const scope = JSON.stringify([
-      source.platform,
-      source.adapterId,
-      d.kind,
-      d.userId ?? d.groupId ?? d.conversationId ?? null,
-    ]);
+    const scope = memoryScope(source);
     const decision =
       continuity?.input.decisionInformationId ??
       (o

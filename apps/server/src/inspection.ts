@@ -1,29 +1,6 @@
 /**
- * 功能概述：把 Runtime Manifest 与 Ledger 转换为版本化只读 Inspection API，复用 Gateway 认证。
- * 模块领域视图由 Manifest 指定 Kind/字段；仅查询持久化事实，语义摘要在统一脱敏后返回。
- * 主要职责：createInspectionService 提供模块、游标 Atom 页、详情和以 runtime context 为界的 Flow；
- * registerInspectionRoutes 仅注册 GET，先认证再校验查询，返回稳定错误及 no-store 缓存策略。
- * domain 增加 observation/progress/run/action/Memory/GUI 只读投影，沿用认证和安全错误边界。
- * 代码库关系：由 app.ts 注册，server.ts 注入已启动 Runtime 的 inspectModules 和数据库只读端口；
- * schema 包约束 DTO，inspection-redaction.ts 统一清理所有响应，WebUI 不接触配置或原始数据库对象。
- * 输入输出与副作用：只执行有界读取；游标绑定过滤条件并校验时间/ID；Flow 不递归扩展其他 context，
- * registerInspectionRoutes 可接收动态 service getter，热切换期间返回 503，新实例生效后使用新的脱敏快照。
- * record-browser 的目录按根记录时间分页，可组合已声明状态与起止时间，游标绑定这些筛选；引用分组统一脱敏。
- * model-request-browser 通过 inspection-requests.ts 读取模块归属的模型请求，独立详情与完整 Prompt 使用同一认证和脱敏边界。
- * 节点最多 500，边最多 2000，详情引用最多 100，明确报告截断和图外引用；无编辑、重放或订阅。
- */
-/**
- * 功能概述：把 Runtime Manifest 与 Ledger 转换为版本化只读 Inspection API，复用 Gateway 认证。
- * 模块领域视图由 Manifest 指定 Kind/字段；仅查询持久化事实，语义摘要在统一脱敏后返回。
- * 主要职责：createInspectionService 提供模块、游标 Atom 页、详情和以 runtime context 为界的 Flow；
- * registerInspectionRoutes 仅注册 GET，先认证再校验查询，返回稳定错误及 no-store 缓存策略。
- * 代码库关系：由 app.ts 注册，server.ts 注入已启动 Runtime 的 inspectModules 和数据库只读端口；
- * schema 包约束 DTO，inspection-redaction.ts 统一清理所有响应，WebUI 不接触配置或原始数据库对象。
- * 输入输出与副作用：只执行有界读取；游标绑定过滤条件并校验时间/ID；Flow 不递归扩展其他 context，
- * registerInspectionRoutes 可接收动态 service getter，热切换期间返回 503，新实例生效后使用新的脱敏快照。
- * record-browser 的目录按根记录时间分页，可组合已声明状态与起止时间，游标绑定这些筛选；引用分组统一脱敏。
- * model-request-browser 通过 inspection-requests.ts 读取模块归属的模型请求，独立详情与完整 Prompt 使用同一认证和脱敏边界。
- * 节点最多 500，边最多 2000，详情引用最多 100，明确报告截断和图外引用；无编辑、重放或订阅。
+ * 只读开发者检视服务与路由，把 Runtime 模块清单、信息账本分页、单条详情、因果流图与请求/记录浏览器投影为安全 DTO。
+ * 全部接口仅支持 GET，先鉴权再校验有界查询，所有输出经统一脱敏后以 `no-store` 返回。
  */
 import { createDomainInspection } from "./inspection-domain.js";
 import { InspectionDomainError } from "./inspection-domain-common.js";
@@ -61,6 +38,7 @@ import {
   type InformationAtom,
   type ModuleInspectionSurfaceV1,
 } from "@kaguya/schema";
+import { readOwnField } from "./inspection-domain-common.js";
 import { createInspectionRedactor } from "./inspection-redaction.js";
 import {
   findPeopleByAccount,
@@ -89,7 +67,6 @@ const pageQuery = z
 const cursorSchema = z
   .object({ occurredAt: date, informationId: id, filter: z.string() })
   .strict();
-const surfaceCursorSchema = cursorSchema;
 function parseRequest<T>(
   schema: { parse(value: unknown): T },
   value: unknown,
@@ -99,15 +76,6 @@ function parseRequest<T>(
   } catch {
     throw new InspectionError(400, "invalid_inspection_request");
   }
-}
-function readField(payload: unknown, path: string): JsonValue | undefined {
-  let value = payload;
-  for (const part of path.split(".")) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, part))
-      return undefined;
-    value = (value as Record<string, unknown>)[part];
-  }
-  return value as JsonValue | undefined;
 }
 const summary = (
   a: DeepReadonly<InformationAtom>,
@@ -132,15 +100,16 @@ const summary = (
       { path: "durationMs", label: "耗时（毫秒）" },
     ]
   ).flatMap((field) => {
-    const value = readField(safePayload, field.path);
+    const value = readOwnField(safePayload, field.path) as
+      JsonValue | undefined;
     return value === undefined
       ? []
       : [{ label: field.label, value: preview(value) }];
   });
   const status =
-    readField(safePayload, "outcome") ??
-    readField(safePayload, "status") ??
-    readField(safePayload, "action.action");
+    readOwnField(safePayload, "outcome") ??
+    readOwnField(safePayload, "status") ??
+    readOwnField(safePayload, "action.action");
   return {
     informationId: a.informationId,
     kind: a.kind,
@@ -250,7 +219,7 @@ function findSurface(
   );
   if (!browser || (browser.type === "entity-browser" && !status))
     throw new InspectionError(500, "invalid_module_surface");
-  return { module, surface, browser, status };
+  return { surface, browser, status };
 }
 
 function readAtomField(
@@ -259,7 +228,7 @@ function readAtomField(
 ): JsonValue | undefined {
   if (path === "informationId" || path === "occurredAt" || path === "source")
     return atom[path];
-  return readField(atom.payload, path);
+  return readOwnField(atom.payload, path) as JsonValue | undefined;
 }
 
 function uniqueStrings(values: readonly unknown[]): string[] {
@@ -272,32 +241,25 @@ function uniqueStrings(values: readonly unknown[]): string[] {
   ].sort((a, b) => a.localeCompare(b));
 }
 
-function decodeSurfaceCursor(encoded: string | undefined, filter: string) {
-  if (!encoded) return undefined;
+function decodeCursor(encoded: string | undefined, filter: string) {
+  if (encoded === undefined) return undefined;
   try {
-    const cursor = surfaceCursorSchema.parse(
+    const cursor = cursorSchema.parse(
       JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")),
     );
-    if (cursor.filter !== filter) throw new Error("filter mismatch");
-    return {
-      occurredAt: cursor.occurredAt,
-      informationId: cursor.informationId,
-    };
+    if (cursor.filter === filter) return cursor;
   } catch {
-    throw new InspectionError(400, "invalid_cursor");
+    // Invalid encoding and mismatched filters share the same public error.
   }
+  throw new InspectionError(400, "invalid_cursor");
 }
 
-function encodeSurfaceCursor(
-  item: { occurredAt: string; entityId: string },
+function encodeCursor(
+  { occurredAt, informationId }: { occurredAt: string; informationId: string },
   filter: string,
 ) {
   return Buffer.from(
-    JSON.stringify({
-      occurredAt: item.occurredAt,
-      informationId: item.entityId,
-      filter,
-    }),
+    JSON.stringify({ occurredAt, informationId, filter }),
   ).toString("base64url");
 }
 
@@ -564,18 +526,7 @@ export function createInspectionService(source: InspectionSource) {
       const filter = createHash("sha256")
         .update(JSON.stringify(filters))
         .digest("hex");
-      let cursor: z.infer<typeof cursorSchema> | undefined;
-      if (encoded !== undefined) {
-        try {
-          cursor = cursorSchema.parse(
-            JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")),
-          );
-        } catch {
-          throw new InspectionError(400, "invalid_cursor");
-        }
-        if (cursor.filter !== filter)
-          throw new InspectionError(400, "invalid_cursor");
-      }
+      const cursor = decodeCursor(encoded, filter);
       const rows = await source.ledger.inspectPage({
         ...(kinds ? { kinds } : {}),
         ...(filters.kind ? { kind: filters.kind } : {}),
@@ -588,15 +539,7 @@ export function createInspectionService(source: InspectionSource) {
       const items = rows.slice(0, limit);
       const last = items.at(-1);
       const nextCursor =
-        rows.length > limit && last
-          ? Buffer.from(
-              JSON.stringify({
-                occurredAt: last.occurredAt,
-                informationId: last.informationId,
-                filter,
-              }),
-            ).toString("base64url")
-          : null;
+        rows.length > limit && last ? encodeCursor(last, filter) : null;
       // 游标只携带分页定位字段；内容与元数据均经相同脱敏器。
       return inspectionPageSchema.parse({
         version: 1,
@@ -685,7 +628,7 @@ export function createInspectionService(source: InspectionSource) {
       );
     },
     async surface(definitionId: string, surfaceId: string, input: unknown) {
-      const { module, surface, browser, status } = findSurface(
+      const { surface, browser, status } = findSurface(
         modules(),
         definitionId,
         surfaceId,
@@ -726,7 +669,11 @@ export function createInspectionService(source: InspectionSource) {
           }),
         )
         .digest("hex");
-      const cursor = decodeSurfaceCursor(query.cursor, filter);
+      const position = decodeCursor(query.cursor, filter);
+      const cursor = position && {
+        occurredAt: position.occurredAt,
+        informationId: position.informationId,
+      };
       if (browser.type === "model-request-browser") {
         if (
           query.q ||
@@ -747,11 +694,7 @@ export function createInspectionService(source: InspectionSource) {
           version: 1,
           surfaceId: surface.id,
           items: redact(page.items),
-          nextCursor: page.cursor
-            ? Buffer.from(JSON.stringify({ ...page.cursor, filter })).toString(
-                "base64url",
-              )
-            : null,
+          nextCursor: page.cursor ? encodeCursor(page.cursor, filter) : null,
         });
         return {
           ...response,
@@ -804,7 +747,13 @@ export function createInspectionService(source: InspectionSource) {
             items,
             nextCursor:
               rows.length > query.limit && last
-                ? encodeSurfaceCursor(last, filter)
+                ? encodeCursor(
+                    {
+                      occurredAt: last.occurredAt,
+                      informationId: last.entityId,
+                    },
+                    filter,
+                  )
                 : null,
           }),
         );
@@ -892,7 +841,10 @@ export function createInspectionService(source: InspectionSource) {
           statuses,
           nextCursor:
             roots.length > query.limit && last
-              ? encodeSurfaceCursor(last, filter)
+              ? encodeCursor(
+                  { occurredAt: last.occurredAt, informationId: last.entityId },
+                  filter,
+                )
               : null,
         }),
       );
@@ -1212,9 +1164,7 @@ export function registerInspectionRoutes(
             error instanceof InspectionError ||
             error instanceof InspectionDomainError
               ? error.code
-              : status === 400
-                ? "invalid_inspection_request"
-                : "inspection_failed";
+              : "inspection_failed";
           // 驱动异常和未脱敏原子不得进入 HTTP 错误或日志。
           return reply
             .code(status)

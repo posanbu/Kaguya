@@ -778,12 +778,7 @@ async function readLimitedResponseText(response: Response): Promise<string> {
     }
     chunks.push(chunk.value);
   }
-  const joined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const joined = Buffer.concat(chunks, totalBytes);
   return new TextDecoder("utf-8", { fatal: true }).decode(joined);
 }
 

@@ -1,27 +1,7 @@
 /**
- * Situation 遇到明确的冻结引用完整性错误时记录带原因码的唯一失败终态；临时 I/O 故障保留重试。
- * 候选竞争、claim 前驱和新 operation 槽按完整 scene 隔离，旧 claim 通过候选引用恢复并原样复用。
- * Selector 同时按登记顺序排列输入和候选；Identity 事件先加载的消息不能改变冻结输入窗口。
- * 候选新旧由 Selector 的账本注册顺序确定；相同/迟到业务时间及随机 UUID 不改变消费先后。
- * Light 的 message 决策只传目标与冻结引用。
- * lightDispatchSelector 只恢复获胜决策的 claim、冻结回合、候选及终态，派发不重复扫描积压输入和身份。
- * manifest 声明 Light 模板；调用 compileLightPrompt 时传入装配阶段加载的 default/local 文本，不再使用代码内默认值。
- * settings schema 的公开中文元数据供管理表单使用，运行时与保存共用约束。
- * 管理端批准的跨会话 candidate 由宿主直接认领，不再触发 Light；其 delivery 仍使用本模块统一 turn 终态。
- * Selector 只遍历开放 candidate 及最近 claim；恢复旧积压时每 scope 只推进一次合并观察。
- * 在线 Router 编排器。所有推进都由可重放 Information 事实驱动；模块不保存
- * per-chat 状态，也不依赖订阅安装顺序。
- * createRouterModule 注入投递/模型失败 kind，返回声明订阅的模块；settings schema
- * 校验 Focus、时效与安全策略。state/memory selector 从账本读取因果链及记忆，冻结完整输入。
- * Light 在模型结构修复阶段检查本轮动作边界；同协议重放沿持久化请求复用 Prompt 和上下文，防止迟到历史触发第二次任务。
- * 规划前使用冻结的本轮输入与聊天历史；未完成的记忆模块不提供额外召回。
- * 宿主 conversation 能力冻结背景和候选；跨会话获胜决策交给 route 复核，失败关闭当前 turn，不回退发送。
- * dispatchDecision 仅将独立 Light 的获胜 message 结果按 claim 注册一次意图，末条输入决定目标；
- * turn 标识及引用保留完整冻结上下文，正文生成交给 composer。wait/silent 与失败路径
- * 写入等待或终态；registerOnce/commitTerminal 保证重放幂等，模型 I/O 经宿主 capability 执行，平台 I/O 由 delivery 层负责。
- * 展示契约：Manifest 直接提供中文名称、摘要及输入输出职责，供 Inspection 与 WebUI 展示。
- * inspection 声明本模块的只读机制、领域数据和历史视图，由 Host/Server 投影给开发者控制台。
- * Situation 先恢复或登记固定 frame 和观察清单；observe gate 在模型调用前确认完整页并发布连续进度，缺口保留待处理。
+ * 在线路由与情境编排模块（Router / Situation），完全由账本中的持久化 Information 事实驱动，不保留内存会话态。
+ * Router 汇总候选、冻结上下文与记忆后交由 Light 决策（message / wait / silent），再按唯一 claim 派发意图或提交终态；
+ * Situation 维护固定情境帧与观察清单，并在模型调用前确认完整观察进度；所有模型与平台 I/O 均经宿主 capability 执行。
  */
 import { InformationIntegrityError } from "@kaguya/sdk";
 import { continuityCapability } from "@kaguya/sdk";
@@ -47,7 +27,12 @@ import {
   freezeBackgroundPeople,
 } from "./background-people.js";
 import { situationFrozenInformationKind } from "../situation-runtime.js";
-import { situationHistorySelector } from "../situation-history.js";
+import {
+  situationHistorySelector,
+  recallEvidence,
+  deliveryForResult,
+  deliveryReceipt,
+} from "../situation-history.js";
 import { buildSituationFrame } from "../situation-model.js";
 import { firstPartyInspection } from "../inspection.js";
 import {
@@ -89,6 +74,7 @@ import {
   type SceneAddress,
   jsonObjectSchema,
   type CompiledPrompt,
+  type JsonObject,
   type DeepReadonly,
   type InformationAtom,
   z,
@@ -128,7 +114,7 @@ import {
 
 type AnyKind = InformationKindDefinition<string, any>;
 
-export const rawMemoryBarrierFailureDiagnostic = defineModuleDiagnostic({
+const rawMemoryBarrierFailureDiagnostic = defineModuleDiagnostic({
   event: "router.memory.barrier.failed",
   message: "Raw Memory projection failed; turn remains pending",
   level: "error",
@@ -472,34 +458,20 @@ export const routerStateSelector = defineInformationSelector({
         );
         anchors = await candidatesForClaims(ledger, recoveryClaims, remember);
       }
-    } else if (sourceAtom.kind === turnClaimedInformationKind.kind) {
-      anchors = remember(
-        await related(
-          ledger,
-          sourceAtom.informationId,
-          "agent:turn-candidate",
-          "outgoing",
-        ),
-      );
-    } else if (sourceAtom.kind === heavyResponseSilentInformationKind.kind) {
-      anchors = remember(
-        await related(
-          ledger,
-          sourceAtom.informationId,
-          "agent:turn-candidate",
-          "outgoing",
-        ),
-      );
-    } else if (TURN_TERMINAL_KINDS.has(sourceAtom.kind)) {
-      anchors = remember(
-        await related(
-          ledger,
-          sourceAtom.informationId,
-          "core:status-of",
-          "outgoing",
-        ),
-      ).filter(({ kind }) => kind === turnCandidateInformationKind.kind);
     } else if (
+      sourceAtom.kind === turnClaimedInformationKind.kind ||
+      sourceAtom.kind === heavyResponseSilentInformationKind.kind
+    ) {
+      anchors = remember(
+        await related(
+          ledger,
+          sourceAtom.informationId,
+          "agent:turn-candidate",
+          "outgoing",
+        ),
+      );
+    } else if (
+      TURN_TERMINAL_KINDS.has(sourceAtom.kind) ||
       sourceAtom.kind === attentionArousalCompletedInformationKind.kind
     ) {
       anchors = remember(
@@ -745,24 +717,17 @@ function createRoutingModule(
     );
     if (winner.kind !== turnDecisionInterruptedInformationKind.kind)
       return false;
-    await context.commitTerminal(
-      "agent.router.turn.terminal",
-      candidate.informationId,
+    await commitTurnTerminal(
+      context,
       turnInterruptedInformationKind,
       {
-        payload: {
-          candidateInformationId: candidate.informationId,
-          claimInformationId: claim.informationId,
-          scopeKey: String((candidate.payload as any).scopeKey),
-          triggerInformationId: trigger.informationId,
-          rebuildAttempt: attempt + 1,
-        },
-        references: terminalReferences(
-          candidate.informationId,
-          claim.informationId,
-        ),
-        contextInformationId: runtime.informationId,
+        candidateInformationId: candidate.informationId,
+        claimInformationId: claim.informationId,
+        scopeKey: String((candidate.payload as any).scopeKey),
+        triggerInformationId: trigger.informationId,
+        rebuildAttempt: attempt + 1,
       },
+      runtime.informationId,
     );
     for (const requested of requests) {
       await context.use(options.modelTaskCapability).cancel({
@@ -956,23 +921,12 @@ function createRoutingModule(
             } catch (error) {
               const failure = frozenContextFailure(error);
               if (!failure) throw error;
-              await context.commitTerminal(
-                "agent.router.turn.terminal",
-                payload.candidateInformationId,
-                turnFailedInformationKind,
-                {
-                  payload: {
-                    candidateInformationId: payload.candidateInformationId,
-                    claimInformationId: payload.claimInformationId,
-                    scopeKey: payload.scopeKey,
-                    reason: `frozen-context-${failure.code}`,
-                  },
-                  references: terminalReferences(
-                    payload.candidateInformationId,
-                    payload.claimInformationId,
-                  ),
-                },
-              );
+              await commitTurnTerminal(context, turnFailedInformationKind, {
+                candidateInformationId: payload.candidateInformationId,
+                claimInformationId: payload.claimInformationId,
+                scopeKey: payload.scopeKey,
+                reason: `frozen-context-${failure.code}`,
+              });
               return;
             }
             let raw = selected.find(
@@ -1277,34 +1231,16 @@ function createRoutingModule(
                     ].includes(a.kind.split(".").at(-1)!),
                 );
                 if (!candidateId) return [];
-                const delivery = history.find(
-                  (a) =>
-                    a.kind === "core.delivery.requested" &&
-                    (
-                      a.payload.speech as
-                        { completedInformationId?: string } | undefined
-                    )?.completedInformationId === result.informationId,
+                const delivery = deliveryForResult(
+                  history,
+                  result.informationId,
                 );
                 const isRecall =
                   (result.payload.output as { action?: string } | undefined)
                     ?.action === "recall";
-                const recallRequest = history.find(
-                  (a) =>
-                    a.kind === "agent.heavy.recall.requested" &&
-                    a.references.some(
-                      (r) =>
-                        r.relation === "core:caused-by" &&
-                        r.informationId === result.informationId,
-                    ),
-                );
-                const recallResult = history.find(
-                  (a) =>
-                    a.kind === "agent.heavy.recall.completed" &&
-                    a.references.some(
-                      (r) =>
-                        r.relation === "core:caused-by" &&
-                        r.informationId === recallRequest?.informationId,
-                    ),
+                const { recallResult } = recallEvidence(
+                  history,
+                  result.informationId,
                 );
                 const silent =
                   (result.payload.output as { action?: string } | undefined)
@@ -1312,16 +1248,7 @@ function createRoutingModule(
                 const receipt = silent
                   ? undefined
                   : delivery
-                    ? history.find(
-                        (a) =>
-                          (a.kind === "core.delivery.delivered" ||
-                            a.kind === "core.delivery.failed") &&
-                          a.references.some(
-                            (r) =>
-                              r.relation === "core:status-of" &&
-                              r.informationId === delivery.informationId,
-                          ),
-                      )
+                    ? deliveryReceipt(history, delivery.informationId)
                     : history.find(
                         (a) =>
                           a.informationId ===
@@ -1623,23 +1550,12 @@ function createRoutingModule(
                   ? await authorization.route(turn, winner)
                   : { status: "failed", reason: "target-unavailable" };
                 if (routed.status === "failed") {
-                  await context.commitTerminal(
-                    "agent.router.turn.terminal",
-                    gate.candidateInformationId,
-                    turnFailedInformationKind,
-                    {
-                      payload: {
-                        candidateInformationId: gate.candidateInformationId,
-                        claimInformationId: gate.claimInformationId,
-                        scopeKey: String(turn.payload.scopeKey),
-                        reason: routed.reason ?? "target-unavailable",
-                      },
-                      references: terminalReferences(
-                        gate.candidateInformationId,
-                        gate.claimInformationId,
-                      ),
-                    },
-                  );
+                  await commitTurnTerminal(context, turnFailedInformationKind, {
+                    candidateInformationId: gate.candidateInformationId,
+                    claimInformationId: gate.claimInformationId,
+                    scopeKey: String(turn.payload.scopeKey),
+                    reason: routed.reason ?? "target-unavailable",
+                  });
                 }
                 return;
               }
@@ -1730,43 +1646,21 @@ function createRoutingModule(
             )
               throw new Error("Heavy silent must reference its message intent");
             if (silent.payload.previousDeliveryInformationId) {
-              await context.commitTerminal(
-                "agent.router.turn.terminal",
-                candidate.informationId,
-                turnCompletedInformationKind,
-                {
-                  payload: {
-                    candidateInformationId: candidate.informationId,
-                    claimInformationId: claim.informationId,
-                    scopeKey: String(candidate.payload.scopeKey),
-                    deliveryTerminalInformationId:
-                      silent.payload.previousDeliveryInformationId,
-                  },
-                  references: terminalReferences(
-                    candidate.informationId,
-                    claim.informationId,
-                  ),
-                },
-              );
+              await commitTurnTerminal(context, turnCompletedInformationKind, {
+                candidateInformationId: candidate.informationId,
+                claimInformationId: claim.informationId,
+                scopeKey: String(candidate.payload.scopeKey),
+                deliveryTerminalInformationId:
+                  silent.payload.previousDeliveryInformationId,
+              });
               return;
             }
-            await context.commitTerminal(
-              "agent.router.turn.terminal",
-              candidate.informationId,
-              turnSilentInformationKind,
-              {
-                payload: {
-                  candidateInformationId: candidate.informationId,
-                  claimInformationId: claim.informationId,
-                  scopeKey: String(candidate.payload.scopeKey),
-                  reasonCodes: ["heavy-declined"],
-                },
-                references: terminalReferences(
-                  candidate.informationId,
-                  claim.informationId,
-                ),
-              },
-            );
+            await commitTurnTerminal(context, turnSilentInformationKind, {
+              candidateInformationId: candidate.informationId,
+              claimInformationId: claim.informationId,
+              scopeKey: String(candidate.payload.scopeKey),
+              reasonCodes: ["heavy-declined"],
+            });
           },
         ),
         ...deliveryKinds.map((definition) =>
@@ -1980,25 +1874,16 @@ async function progressCandidate(
       if (decisionGate.kind !== turnDecisionSupersededInformationKind.kind)
         return;
       const oldContext = referenced(latestCandidate, "core:context", map)[0];
-      predecessor = await context.commitTerminal(
-        "agent.router.turn.terminal",
-        latestCandidate.informationId,
+      predecessor = await commitTurnTerminal(
+        context,
         turnSupersededInformationKind,
         {
-          payload: {
-            candidateInformationId: latestCandidate.informationId,
-            claimInformationId: latestClaim.informationId,
-            scopeKey: payload.scopeKey,
-            replacementCandidateInformationId: candidate.informationId,
-          },
-          references: terminalReferences(
-            latestCandidate.informationId,
-            latestClaim.informationId,
-          ),
-          ...(oldContext === undefined
-            ? {}
-            : { contextInformationId: oldContext.informationId }),
+          candidateInformationId: latestCandidate.informationId,
+          claimInformationId: latestClaim.informationId,
+          scopeKey: payload.scopeKey,
+          replacementCandidateInformationId: candidate.informationId,
         },
+        oldContext?.informationId,
       );
     }
   }
@@ -2088,23 +1973,16 @@ async function progressCandidate(
         hasExhaustedStatus(informationId, atoms),
       )
     )
-      await context.commitTerminal(
-        "agent.router.turn.terminal",
-        candidate.informationId,
+      await commitTurnTerminal(
+        context,
         turnFailedInformationKind,
         {
-          payload: {
-            candidateInformationId: candidate.informationId,
-            claimInformationId: claim.informationId,
-            scopeKey: payload.scopeKey,
-            reason: "identity-exhausted",
-          },
-          references: terminalReferences(
-            candidate.informationId,
-            claim.informationId,
-          ),
-          contextInformationId: runtimeContext.informationId,
+          candidateInformationId: candidate.informationId,
+          claimInformationId: claim.informationId,
+          scopeKey: payload.scopeKey,
+          reason: "identity-exhausted",
         },
+        runtimeContext.informationId,
       );
     return;
   }
@@ -2416,30 +2294,41 @@ async function dispatchDecision(
         })),
       },
     );
-    await context.commitTerminal(
-      "agent.router.turn.terminal",
-      candidate.informationId,
-      turnWaitingInformationKind,
-      {
-        payload: { ...terminalInput, dueAt: payload.dueAt },
-        references: terminalReferences(
-          candidate.informationId,
-          claim.informationId,
-        ),
-      },
-    );
+    await commitTurnTerminal(context, turnWaitingInformationKind, {
+      ...terminalInput,
+      dueAt: payload.dueAt,
+    });
     return;
   }
-  await context.commitTerminal(
+  await commitTurnTerminal(context, turnSilentInformationKind, {
+    ...terminalInput,
+    reasonCodes: [...payload.reasonCodes],
+  });
+}
+
+function commitTurnTerminal<
+  K extends string,
+  P extends JsonObject & {
+    candidateInformationId: string;
+    claimInformationId: string;
+  },
+>(
+  context: InformationModuleHandlerContext,
+  kind: InformationKindDefinition<K, P>,
+  payload: NoInfer<P>,
+  contextInformationId?: string,
+) {
+  return context.commitTerminal(
     "agent.router.turn.terminal",
-    candidate.informationId,
-    turnSilentInformationKind,
+    payload.candidateInformationId,
+    kind,
     {
-      payload: { ...terminalInput, reasonCodes: [...payload.reasonCodes] },
+      payload,
       references: terminalReferences(
-        candidate.informationId,
-        claim.informationId,
+        payload.candidateInformationId,
+        payload.claimInformationId,
       ),
+      ...(contextInformationId === undefined ? {} : { contextInformationId }),
     },
   );
 }
@@ -2474,41 +2363,19 @@ async function finishDelivery(
     scopeKey: (candidate.payload as any).scopeKey,
   };
   if (delivered) {
-    await context.commitTerminal(
-      "agent.router.turn.terminal",
-      candidate.informationId,
-      turnCompletedInformationKind,
-      {
-        payload: {
-          ...base,
-          deliveryTerminalInformationId: terminal.informationId,
-        },
-        references: terminalReferences(
-          candidate.informationId,
-          claim.informationId,
-        ),
-      },
-    );
+    await commitTurnTerminal(context, turnCompletedInformationKind, {
+      ...base,
+      deliveryTerminalInformationId: terminal.informationId,
+    });
   } else {
-    await context.commitTerminal(
-      "agent.router.turn.terminal",
-      candidate.informationId,
-      turnFailedInformationKind,
-      {
-        payload: {
-          ...base,
-          reason:
-            terminal.payload.outcome === "unknown"
-              ? "delivery-unknown"
-              : "delivery-failed",
-          deliveryTerminalInformationId: terminal.informationId,
-        },
-        references: terminalReferences(
-          candidate.informationId,
-          claim.informationId,
-        ),
-      },
-    );
+    await commitTurnTerminal(context, turnFailedInformationKind, {
+      ...base,
+      reason:
+        terminal.payload.outcome === "unknown"
+          ? "delivery-unknown"
+          : "delivery-failed",
+      deliveryTerminalInformationId: terminal.informationId,
+    });
   }
 }
 
@@ -2539,26 +2406,18 @@ async function failOpenTurns(
     const claim = claimForCandidate(candidate.informationId, atoms);
     if (claim === undefined || turnTerminalFor(candidate.informationId, atoms))
       continue;
-    const map = new Map(atoms.map((atom) => [atom.informationId, atom]));
-    const runtimeContext = referenced(candidate, "core:context", map)[0];
+    const runtimeContext = referenced(candidate, "core:context", byId)[0];
     if (runtimeContext === undefined) continue;
-    await context.commitTerminal(
-      "agent.router.turn.terminal",
-      candidate.informationId,
+    await commitTurnTerminal(
+      context,
       turnFailedInformationKind,
       {
-        payload: {
-          candidateInformationId: candidate.informationId,
-          claimInformationId: claim.informationId,
-          scopeKey: (candidate.payload as any).scopeKey,
-          reason: effectiveReason,
-        },
-        references: terminalReferences(
-          candidate.informationId,
-          claim.informationId,
-        ),
-        contextInformationId: runtimeContext.informationId,
+        candidateInformationId: candidate.informationId,
+        claimInformationId: claim.informationId,
+        scopeKey: (candidate.payload as any).scopeKey,
+        reason: effectiveReason,
       },
+      runtimeContext.informationId,
     );
   }
 }
@@ -2640,23 +2499,16 @@ async function supersedeCandidate(
   contextInformationId: string,
   context: InformationModuleHandlerContext,
 ) {
-  await context.commitTerminal(
-    "agent.router.turn.terminal",
-    candidate.informationId,
+  await commitTurnTerminal(
+    context,
     turnSupersededInformationKind,
     {
-      payload: {
-        candidateInformationId: candidate.informationId,
-        claimInformationId: claim.informationId,
-        scopeKey: (candidate.payload as any).scopeKey,
-        replacementCandidateInformationId,
-      },
-      references: terminalReferences(
-        candidate.informationId,
-        claim.informationId,
-      ),
-      contextInformationId,
+      candidateInformationId: candidate.informationId,
+      claimInformationId: claim.informationId,
+      scopeKey: (candidate.payload as any).scopeKey,
+      replacementCandidateInformationId,
     },
+    contextInformationId,
   );
 }
 

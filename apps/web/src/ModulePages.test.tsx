@@ -5,13 +5,6 @@
  * 代码库关系：在真实 AppShell 导航上下文中渲染 ModulePage/ModuleDetails，不模拟展示字段转换。
  * 输入输出与副作用：只生成 HTML 和调用导航 spy，无网络、存储、真实配置应用或平台投递。
  */
-/**
- * 功能概述：验证模块详情深链接、原生链接交互和不同 Inspection 状态的用户可见结果。
- * 主要职责：往返编码测试覆盖直接地址与异常编码；点击测试保护修饰键行为；
- * HTML 检查确保总览保持紧凑、详情完整显示 Kind 说明并为编辑区域传入必要上下文。
- * 代码库关系：在真实 AppShell 导航上下文中渲染 ModulePage/ModuleDetails，不模拟展示字段转换。
- * 输入输出与副作用：只生成 HTML 和调用导航 spy，无网络、存储、真实配置应用或平台投递。
- */
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";

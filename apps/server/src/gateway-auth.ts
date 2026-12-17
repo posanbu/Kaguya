@@ -5,6 +5,7 @@
  * 输入输出与副作用：只进行常量时间的内存比较，无文件或网络 I/O。
  */
 import { timingSafeEqual } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
 
 export type GatewayScope = "management" | "messages";
 
@@ -22,7 +23,25 @@ export function createGatewayAuthenticator(
   };
 }
 
-function safeEqual(left: string, right: string): boolean {
+export function matchBearerToken(
+  header: string | undefined,
+): string | undefined {
+  return /^Bearer[ \t]+(.+)$/i.exec(header ?? "")?.[1];
+}
+
+export function requireSimpleManagementToken(
+  auth: GatewayAuthenticator,
+  { noStore }: { noStore: boolean },
+) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    if (noStore) reply.header("Cache-Control", "no-store");
+    const token = matchBearerToken(request.headers.authorization) ?? "";
+    if (!(await auth.authorize(token, "management")))
+      return reply.code(401).send({ error: "unauthorized" });
+  };
+}
+
+export function safeEqual(left: string, right: string): boolean {
   const leftBuffer = Buffer.from(left);
   const rightBuffer = Buffer.from(right);
   return (

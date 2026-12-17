@@ -1,4 +1,5 @@
 /** 人物关系与共同经历只读取所选范围，不把承诺执行状态复制到 Memory。 */
+import { startCancellableRead } from "./cancellable-read.js";
 import { useEffect, useState } from "react";
 import type { PersonContinuity as PersonView } from "@kaguya/schema";
 import { getPersonContinuity } from "./api.js";
@@ -25,23 +26,13 @@ export function PersonContinuity({
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
     setView(undefined);
     setError(false);
-    void getPersonContinuity(
-      { token },
-      personId,
-      scope,
-      controller.signal,
-    ).then(
-      (data) => {
-        if (!controller.signal.aborted) setView(data);
-      },
-      () => {
-        if (!controller.signal.aborted) setError(true);
-      },
+    return startCancellableRead(
+      (signal) => getPersonContinuity({ token }, personId, scope, signal),
+      setView,
+      () => setError(true),
     );
-    return () => controller.abort();
   }, [personId, scope, token, refresh]);
   const experiences =
     view?.nodes.filter((n) => n.metadata.kind === "experience") ?? [];

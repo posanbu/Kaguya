@@ -24,6 +24,7 @@ import {
   memoryFormationCapability,
   memoryScope,
   type MemoryBatch,
+  type MemoryFormationAccess,
 } from "@kaguya/memory";
 import {
   oneShotScheduleCapability,
@@ -147,6 +148,27 @@ export function createNativeMemoryModule(
       provides: [],
     },
     create: ({ activation }) => {
+      async function scheduleIngestFlush(
+        context: InformationModuleHandlerContext,
+        formation: MemoryFormationAccess,
+        scope: string,
+        operationId: string,
+        sourceInformationId: string,
+      ) {
+        await context.use(oneShotScheduleCapability).schedule({
+          operationKey: `memory.native.flush:${operationId}`,
+          sourceInformationId,
+          dueAt: new Date(context.now().getTime() + 60_000).toISOString(),
+          input: { scope, consumer: "memory.native" },
+          activation,
+        });
+        const batch = await formation.claim(
+          scope,
+          false,
+          context.now().toISOString(),
+        );
+        if (batch) await request(batch, context);
+      }
       let maintenance = Promise.resolve();
       return {
         provisions: [],
@@ -250,21 +272,13 @@ export function createNativeMemoryModule(
                       }))
                     )
                       return;
-                    await context.use(oneShotScheduleCapability).schedule({
-                      operationKey: `memory.native.flush:${atom.informationId}`,
-                      sourceInformationId: atom.informationId,
-                      dueAt: new Date(
-                        context.now().getTime() + 60_000,
-                      ).toISOString(),
-                      input: { scope, consumer: "memory.native" },
-                      activation,
-                    });
-                    const batch = await formation.claim(
+                    await scheduleIngestFlush(
+                      context,
+                      formation,
                       scope,
-                      false,
-                      context.now().toISOString(),
+                      atom.informationId,
+                      atom.informationId,
                     );
-                    if (batch) await request(batch, context);
                   },
                 ),
               ]
@@ -394,19 +408,13 @@ export function createNativeMemoryModule(
                 collectedAt: context.now().toISOString(),
               });
               if (!accepted) return;
-              await context.use(oneShotScheduleCapability).schedule({
-                operationKey: `memory.native.flush:${source.informationId}`,
-                sourceInformationId: atom.informationId,
-                dueAt: new Date(context.now().getTime() + 60_000).toISOString(),
-                input: { scope, consumer: "memory.native" },
-                activation,
-              });
-              const batch = await formation.claim(
+              await scheduleIngestFlush(
+                context,
+                formation,
                 scope,
-                false,
-                context.now().toISOString(),
+                source.informationId,
+                atom.informationId,
               );
-              if (batch) await request(batch, context);
             },
           ),
           onInformation(

@@ -1,10 +1,6 @@
 /**
- * 功能概述：维护显式协议的 MCP 连接，原子发布有界目录并保留请求来源。
- * connect/reconnect 只恢复连接和目录，不重放行动；request 分开记录 JSON-RPC 与模型 call ID。
- * 分页将 cursor 作为不透明字符串转发，空字符串也不能省略。
- * tools 使用冻结的原始 schema；结果保留 scope、时间、定义摘要和不可信来源标记。
- * 凭据脱敏包括认证头中的Bearer/Basic参数及JSON键；每次派发冻结同一凭据集合供迟到证据使用。
- * close独立保留transport回收和late持久化错误的脱敏cause；中断请求并回收进程；凭据只在宿主闭包解析，HTTP 禁止重定向、OAuth 和自动重连。
+ * 单个显式 MCP 连接的协议客户端，负责受控连接/重连、有界目录分页发现、工具 schema 冻结与凭据脱敏。
+ * 每次派发冻结当前凭据集合供迟到证据复用；关闭时中断在途请求并回收底层进程树，禁止自动重连或 HTTP 重定向。
  */
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -23,7 +19,6 @@ import {
 import {
   McpError,
   cleanupCause,
-  connectionRevision,
   digest,
   type McpConnectionConfig,
 } from "./config.js";
@@ -96,6 +91,21 @@ function compileSchema(schema: Record<string, unknown>) {
   return (value: unknown) => Boolean(validate(value));
 }
 
+const directories = {
+  tools: { method: "tools/list", key: "tools", capability: "tools" },
+  resources: {
+    method: "resources/list",
+    key: "resources",
+    capability: "resources",
+  },
+  templates: {
+    method: "resources/templates/list",
+    key: "resourceTemplates",
+    capability: "resources",
+  },
+  prompts: { method: "prompts/list", key: "prompts", capability: "prompts" },
+} as const;
+
 export class McpConnection {
   private client: Client | undefined;
   private transport: Transport | undefined;
@@ -125,7 +135,7 @@ export class McpConnection {
       informationId: string,
     ) => Promise<void>,
   ) {
-    this.revision = connectionRevision(config);
+    this.revision = digest(config);
   }
   get pid() {
     return this.process?.pid ?? null;
@@ -380,7 +390,7 @@ export class McpConnection {
       const next = new Map<string, McpToolDefinition>();
       const seenNames = new Set<string>();
       if (client.getServerCapabilities()?.tools) {
-        const discovered = await this.pages("tools/list", {
+        const discovered = await this.pages("tools", {
           signal: AbortSignal.timeout(this.config.timeoutMs),
           timeout: this.config.timeoutMs,
           maxTotalTimeout: this.config.timeoutMs,
@@ -442,22 +452,8 @@ export class McpConnection {
     await this.flushLate();
     await this.connect();
   }
-  private async pages(
-    method:
-      | "tools/list"
-      | "resources/list"
-      | "resources/templates/list"
-      | "prompts/list",
-    options: RequestOptions,
-  ) {
-    const key =
-      method === "tools/list"
-        ? "tools"
-        : method === "resources/list"
-          ? "resources"
-          : method === "prompts/list"
-            ? "prompts"
-            : "resourceTemplates";
+  private async pages(kind: keyof typeof directories, options: RequestOptions) {
+    const { method, key } = directories[kind];
     const seen = new Set<string>(),
       items: unknown[] = [];
     let cursor: string | undefined;
@@ -574,17 +570,11 @@ export class McpConnection {
     };
   }
   async list(kind: "resources" | "templates" | "prompts", scope: string) {
-    const capability = kind === "prompts" ? "prompts" : "resources";
+    const { capability, method } = directories[kind];
     if (!this.client?.getServerCapabilities()?.[capability])
       throw new McpError("mcp-capability-unsupported");
-    const method =
-      kind === "resources"
-        ? "resources/list"
-        : kind === "templates"
-          ? "resources/templates/list"
-          : "prompts/list";
     return this.request(method, scope, async (_client, options) =>
-      this.pages(method, options),
+      this.pages(kind, options),
     );
   }
   async close() {

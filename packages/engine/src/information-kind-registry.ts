@@ -6,7 +6,6 @@
  * 这里的定义快照同步到存储层，
  * 而 `packages/engine/src/index.ts` 将 Registry 作为 engine 公共入口导出。
  */
-import type { JsonObject } from "@kaguya/schema";
 import type { InformationKindDefinition } from "@kaguya/sdk";
 
 import {

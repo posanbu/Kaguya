@@ -63,44 +63,29 @@ const terminalSchema = z.discriminatedUnion("status", [
     })
     .strict(),
 ]);
+function normalizeSchedule({
+  references,
+  ...parsed
+}: z.infer<typeof scheduleSchema>): OneShotScheduleRequest {
+  return {
+    ...parsed,
+    dueAt: normalizeDueAt(parsed.dueAt),
+    ...(references === undefined ? {} : { references }),
+  };
+}
 export class OneShotScheduleClient {
   constructor(private readonly core: OneShotScheduleCorePort) {}
   async schedule(input: OneShotScheduleRequest) {
     const parsed = scheduleSchema.parse(input);
-    const normalized =
-      parsed.references === undefined
-        ? {
-            operationKey: parsed.operationKey,
-            sourceInformationId: parsed.sourceInformationId,
-            dueAt: normalizeDueAt(parsed.dueAt),
-            input: parsed.input,
-            activation: parsed.activation,
-          }
-        : {
-            ...parsed,
-            dueAt: normalizeDueAt(parsed.dueAt),
-            references: parsed.references,
-          };
-    return this.core.scheduleOneShot(normalized);
+    return this.core.scheduleOneShot(normalizeSchedule(parsed));
   }
   async replace(input: OneShotScheduleReplacement) {
-    const parsed = replacementSchema.parse(input);
-    const normalized =
-      parsed.references === undefined
-        ? {
-            operationKey: parsed.operationKey,
-            sourceInformationId: parsed.sourceInformationId,
-            dueAt: normalizeDueAt(parsed.dueAt),
-            input: parsed.input,
-            activation: parsed.activation,
-            previousScheduleInformationId: parsed.previousScheduleInformationId,
-          }
-        : {
-            ...parsed,
-            dueAt: normalizeDueAt(parsed.dueAt),
-            references: parsed.references,
-          };
-    return this.core.replaceOneShot(normalized);
+    const { previousScheduleInformationId, ...parsed } =
+      replacementSchema.parse(input);
+    return this.core.replaceOneShot({
+      ...normalizeSchedule(parsed),
+      previousScheduleInformationId,
+    });
   }
   async finish(input: OneShotTerminalRequest) {
     const parsed = terminalSchema.parse(input);

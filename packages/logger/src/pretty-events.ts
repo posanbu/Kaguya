@@ -6,7 +6,7 @@
  * 的 log.project，面板不查账本、不组合不同请求、不凭空补出模型返回或召回原文。
  * 输入输出与副作用：纯展示元数据；普通生命周期保持日志行，JSON 与日志级别不受影响。
  */
-export interface PrettyEventPanel {
+interface PrettyEventPanel {
   readonly title: string;
   readonly color: number;
   readonly fieldsTitle: string;

@@ -8,7 +8,7 @@ import {
   moduleSettingsViewSchema,
   type ModuleSettingsReplacement,
 } from "@kaguya/schema";
-import { GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { requestAuthenticated } from "./api.js";
 export class ModuleSettingsRequestError extends Error {
   constructor(
     message: string,
@@ -26,29 +26,27 @@ export async function requestModuleSettings(
   if (!token.trim())
     throw new ModuleSettingsRequestError("请先填写管理 Token。");
   const root = `/api/v1/modules/${encodeURIComponent(definitionId)}`;
-  const response = await fetch(
+  const response = await requestAuthenticated(
+    token,
     save
       ? `${root}/instances/${encodeURIComponent(save.instanceId)}/settings`
       : `${root}/settings`,
     {
       method: save ? "PUT" : "GET",
       headers: {
-        Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
       ...(save ? { body: JSON.stringify(save.replacement) } : {}),
       ...(signal ? { signal } : {}),
     },
   );
-  if (response.status === 401)
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
   const body = await response.json();
   if (!response.ok)
     throw new ModuleSettingsRequestError(
       response.status === 409
         ? "配置已被其他操作修改。请保留当前输入并重新读取，再重新编辑。"
         : "操作失败，请检查字段、管理认证或服务器状态。",
-      Array.isArray(body.error?.fields) ? body.error.fields : [],
+      Array.isArray(body?.error?.fields) ? body.error.fields : [],
     );
   return moduleSettingsViewSchema.parse(body.data);
 }

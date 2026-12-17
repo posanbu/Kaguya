@@ -74,6 +74,7 @@ import {
   type ModuleActivationProvenance,
   onInformation,
   type InformationSelectorDefinition,
+  type InformationSelectorContext,
 } from "@kaguya/sdk";
 
 import {
@@ -121,7 +122,7 @@ export const heavySettingsSchema = z
   .strict();
 export type HeavySettings = z.infer<typeof heavySettingsSchema>;
 
-export const messageModelDispatchingDiagnostic = defineModuleDiagnostic({
+const messageModelDispatchingDiagnostic = defineModuleDiagnostic({
   event: "heavy.model.dispatching",
   message: "Message model task dispatching",
   level: "info",
@@ -723,33 +724,11 @@ export function createHeavyModule<
                 "kaguya.heavy.silent.v1",
                 `${context.instanceId}:${completed.informationId}`,
                 heavyResponseSilentInformationKind,
-                {
-                  payload: {
-                    intentInformationId: message.informationId,
-                    turn: message.payload.turn,
-                    ...(step
-                      ? {
-                          previousDeliveryInformationId:
-                            step.previousDeliveryInformationId,
-                        }
-                      : {}),
-                  },
-                  references: [
-                    {
-                      relation: "core:uses-context",
-                      informationId: message.informationId,
-                    },
-                    {
-                      relation: "agent:turn-claim",
-                      informationId: message.payload.turn.claimInformationId,
-                    },
-                    {
-                      relation: "agent:turn-candidate",
-                      informationId:
-                        message.payload.turn.candidateInformationId,
-                    },
-                  ],
-                },
+                silentResponse(
+                  message.informationId,
+                  message.payload.turn,
+                  step?.previousDeliveryInformationId,
+                ),
               );
               return;
             }
@@ -921,30 +900,11 @@ export function createHeavyModule<
                 heavyResponseSilentInformationKind,
                 {
                   contextInformationId: runtime.informationId,
-                  payload: {
-                    intentInformationId: payload.speech.intentInformationId,
-                    turn: payload.turn,
-                    ...(step
-                      ? {
-                          previousDeliveryInformationId:
-                            step.previousDeliveryInformationId,
-                        }
-                      : {}),
-                  },
-                  references: [
-                    {
-                      relation: "core:uses-context",
-                      informationId: payload.speech.intentInformationId,
-                    },
-                    {
-                      relation: "agent:turn-claim",
-                      informationId: payload.turn.claimInformationId,
-                    },
-                    {
-                      relation: "agent:turn-candidate",
-                      informationId: payload.turn.candidateInformationId,
-                    },
-                  ],
+                  ...silentResponse(
+                    payload.speech.intentInformationId,
+                    payload.turn,
+                    step?.previousDeliveryInformationId,
+                  ),
                 },
               );
               await context.use(oneShotScheduleCapability).finish({
@@ -1431,52 +1391,73 @@ function variableCharacters(prompt: CompiledPrompt, name: string): number {
   ).length;
 }
 
+function silentResponse(
+  intentInformationId: string,
+  turn: MessageIntentRequestedInformationPayload["turn"],
+  previousDeliveryInformationId?: string,
+) {
+  return {
+    payload: {
+      intentInformationId,
+      turn,
+      ...(previousDeliveryInformationId === undefined
+        ? {}
+        : { previousDeliveryInformationId }),
+    },
+    references: [
+      {
+        relation: "core:uses-context" as const,
+        informationId: intentInformationId,
+      },
+      {
+        relation: "agent:turn-claim" as const,
+        informationId: turn.claimInformationId,
+      },
+      {
+        relation: "agent:turn-candidate" as const,
+        informationId: turn.candidateInformationId,
+      },
+    ],
+  };
+}
+
+async function confirmedAssistantId({
+  sourceAtom,
+  ledger,
+}: InformationSelectorContext) {
+  const payload = messageConfirmedInformationKind.payloadSchema.parse(
+    sourceAtom.payload,
+  );
+  const atoms = await ledger.related({
+    from: [sourceAtom.informationId],
+    relation: "core:caused-by",
+    direction: "outgoing",
+    limit: 2,
+  });
+  if (
+    atoms.length !== 1 ||
+    atoms[0]!.kind !== assistantTextInformationKind.kind ||
+    atoms[0]!.informationId !== payload.assistantInformationId
+  )
+    throw new Error("target-authorization-required");
+  return atoms[0]!.informationId;
+}
+
 const confirmedAssistantSelector = defineInformationSelector({
   selectorId: "kaguya.heavy.confirmed-assistant",
-  select: async ({ sourceAtom, ledger }) => {
-    const payload = messageConfirmedInformationKind.payloadSchema.parse(
-      sourceAtom.payload,
-    );
-    const atoms = await ledger.related({
-      from: [sourceAtom.informationId],
-      relation: "core:caused-by",
-      direction: "outgoing",
-      limit: 2,
-    });
-    if (
-      atoms.length !== 1 ||
-      atoms[0]!.kind !== assistantTextInformationKind.kind ||
-      atoms[0]!.informationId !== payload.assistantInformationId
-    )
-      throw new Error("target-authorization-required");
-    return [atoms[0]!.informationId];
-  },
+  select: async (context) => [await confirmedAssistantId(context)],
 });
 
 /** 升级前直接或经人工确认提交的投递保持唯一身份；不能因更换输出处理器重复发送。 */
 export const legacyAssistantDeliverySelector = defineInformationSelector({
   selectorId: "kaguya.heavy.legacy-assistant-delivery",
-  select: async ({ sourceAtom, ledger }) => {
-    let assistantId = sourceAtom.informationId;
-    if (sourceAtom.kind !== assistantTextInformationKind.kind) {
-      const confirmation = messageConfirmedInformationKind.payloadSchema.parse(
-        sourceAtom.payload,
-      );
-      // Selector 的读取许可各自独立；必须沿当前确认事实重新加载助手，不能沿用另一 selector 的许可。
-      const assistants = await ledger.related({
-        from: [sourceAtom.informationId],
-        relation: "core:caused-by",
-        direction: "outgoing",
-        limit: 2,
-      });
-      if (
-        assistants.length !== 1 ||
-        assistants[0]!.kind !== assistantTextInformationKind.kind ||
-        assistants[0]!.informationId !== confirmation.assistantInformationId
-      )
-        throw new Error("target-authorization-required");
-      assistantId = assistants[0]!.informationId;
-    }
+  select: async (context) => {
+    const { sourceAtom, ledger } = context;
+    // Selector 的读取许可各自独立；必须沿当前确认事实重新加载助手，不能沿用另一 selector 的许可。
+    const assistantId =
+      sourceAtom.kind === assistantTextInformationKind.kind
+        ? sourceAtom.informationId
+        : await confirmedAssistantId(context);
     const deliveryFrom = async (causeId: string) => {
       for (let offset = 0; ; offset += 1000) {
         const page = await ledger.related({

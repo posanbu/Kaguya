@@ -5,6 +5,7 @@
  * 人工操作按 operationId 查询；任何输入消费旧观察，断网/隐藏/401/代际变化立即停止本地输入并清截图。
  * 身份仅为共享管理员通道；会话秘密仍由服务端持有，Blob URL 在替换和卸载时撤销；不连接外部模型。
  */
+import { startCancellableRead } from "./cancellable-read.js";
 import { useEffect, useRef, useState } from "react";
 import { Button, FieldMessage } from "./components/ui.js";
 import { useWorkbenchNavigate } from "./components/AppShell.js";
@@ -60,26 +61,23 @@ export function EnvironmentControl({
   const [revision, setRevision] = useState(0);
   const key = `${token}:${scope}`;
   useEffect(() => {
-    const controller = new AbortController();
-    void environmentRequest(
-      token,
-      "/api/v1/environments",
-      environmentListSchema,
-      controller.signal,
-    ).then(
-      (data) => {
-        if (!controller.signal.aborted)
-          setState({
-            key,
-            controls: data.environments.filter((c) => c.scope === scope),
-          });
-      },
-      (error) => {
-        if (!controller.signal.aborted)
-          setState({ key, error: message(error) });
-      },
+    return startCancellableRead(
+      (signal) =>
+        environmentRequest(
+          token,
+          "/api/v1/environments",
+          environmentListSchema,
+          signal,
+        ),
+      (data) =>
+        setState({
+          key,
+          controls: data.environments.filter(
+            (control) => control.scope === scope,
+          ),
+        }),
+      (error) => setState({ key, error: message(error) }),
     );
-    return () => controller.abort();
   }, [token, scope, revision, key]);
   const controls = state.key === key ? state.controls : undefined;
   const control =

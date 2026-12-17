@@ -1,20 +1,6 @@
 /**
- * profileToEditorFields/mergeProfileEditorFields 分别转换两个方向的规则文本，修改一侧不改另一侧。
- * 架构说明：本模块是 Web 端 Profile 表单与完整 Profile 文档之间的
- * 客户端保全边界。它把可见的名称、URL、API Key、轻重模型、网关白名单与
- * “暂不配置平台和插件”的确认态，转换成完整替换 Profile 时所需的 wire payload，
- * 并在这个过程中原样保留所有未在表单里出现的 provider、platform、
- * plugin、credentials 和嵌套 settings。
- * 主要职责：`profileToEditorFields` 从现有 Profile 提取表单字段；
- * `mergeProfileEditorFields` 基于表单字段产生完整的 `ReplaceProfileInput`，
- * 复用现有 OpenAI-compatible provider，必要时补出 `default-provider`，
- * 并且绝不丢失隐藏集合。这个模块是纯函数层，方便 Task 7 的页面代码
- * 直接消费，而不需要把保存逻辑塞回组件树里。
- * 代码库关系：它依赖 `@kaguya/config` 的 Profile 类型作为输入约束，
- * 输出则与服务器 `/api/v1/profiles/:profileId` 的 replace body 对齐。
- * 每个 tier 的硬超时以秒展示、毫秒持久化；空值使用 LLM 默认 300 秒，非法输入阻止保存。
- * 输入输出与副作用：函数只处理内存对象；实现必须克隆数组和对象，
- * 不能修改传入的 profile 引用，也不能偷偷删减未展示字段。
+ * Profile 表单与完整替换请求之间的纯函数转换层，负责双向白名单、模型配置与秒/毫秒超时的表单映射。
+ * 生成替换体时深拷贝并原样保留表单未展示的 provider、凭据及隐藏字段，不原地修改输入对象。
  */
 import type { ReplaceProfileInput, UserConfigProfile } from "./api.js";
 

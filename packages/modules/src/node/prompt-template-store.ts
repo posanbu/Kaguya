@@ -20,11 +20,9 @@ export {
 };
 export const defaultPromptRoot = new URL("../../templates/", import.meta.url);
 
-const definitions: readonly PromptResourceDefinition[] =
-  firstPartyPromptTemplateGroups.flat().map((definition) => ({
-    ...definition,
-    content: "",
-  }));
+const definitions: readonly PromptResourceDefinition[] = adapt(
+  firstPartyPromptTemplateGroups.flat(),
+);
 
 function adapt(
   declarations: readonly ModulePromptTemplateDefinition[],

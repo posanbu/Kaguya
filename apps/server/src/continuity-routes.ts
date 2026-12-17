@@ -1,12 +1,15 @@
 /** 沿用管理认证检视持续活动，并以操作 ID 和版本控制暂停、恢复及放弃。 */
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import {
   z,
   continuityViewSchema,
   personContinuitySchema,
 } from "@kaguya/schema";
 import type { KaguyaDatabase } from "@kaguya/database";
-import type { GatewayAuthenticator } from "./gateway-auth.js";
+import {
+  requireSimpleManagementToken,
+  type GatewayAuthenticator,
+} from "./gateway-auth.js";
 
 const scopeSchema = z.object({ scope: z.string().min(1).max(1000) }).strict();
 const controlSchema = scopeSchema
@@ -22,14 +25,7 @@ export function registerContinuityRoutes(
   auth: GatewayAuthenticator,
 ) {
   const options = {
-    onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
-      reply.header("Cache-Control", "no-store");
-      const token =
-        /^Bearer[ \t]+(.+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
-        "";
-      if (!(await auth.authorize(token, "management")))
-        return reply.code(401).send({ error: "unauthorized" });
-    },
+    onRequest: requireSimpleManagementToken(auth, { noStore: true }),
   };
   app.get("/api/v1/continuity", options, async (request, reply) => {
     const query = z

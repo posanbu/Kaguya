@@ -1,13 +1,6 @@
 /**
- * inspectionEnvironmentSource 只返回当前宿主公开状态与操作查询，不暴露控制/秘密端口。
- * serverGuiModelBindings 仅返回 linux-tools.json 的非秘密目标声明，供 Server 构建明确批准的 GUI 模型路由。
- * 功能概述：在 Server 生命周期中打开 MCP，合并已有 Memory 工具路由并提供管理端按需读取入口。
- * openServerMcp 缺省关闭；mcpRuntimeOptions 复用 W4 注册/W3 provider，不创建第二个执行循环。
- * registerMcpRoutes 每个请求验证 Gateway management token；prompt 展开仅由明确用户 POST 创建选择。
- * 连接目标和凭据引用来自敏感 mcp.json，HTTP 请求只能给出已配置连接、scope、资源 URI 或 prompt 参数。
- * 返回值保留不可信来源；Linux shell 从独立敏感配置显式启用，合并 providers 并共用关闭顺序。
- * Linux GUI 管理路由复用当前 host 与 management 认证，人工会话秘密保留在宿主 client。
- * 迟到响应使用显式规范JSON摘要前缀，跨JSONB键序稳定；同ID旧格式重试不改写原事实。
+ * 在 Server 生命周期内按需装配 MCP 与 Linux 工具宿主，将工具能力接入原生工具循环与行动执行器，
+ * 并挂载受管理令牌保护的 MCP/GUI 管理路由；默认关闭，所有连接目标与凭据仅来自敏感配置文件。
  */
 import { isDeepStrictEqual } from "node:util";
 import { createRuntimeKindRegistry } from "@kaguya/runtime";
@@ -33,7 +26,10 @@ import type {
   RuntimeCapabilities,
   RuntimeCapabilityContext,
 } from "@kaguya/runtime";
-import type { GatewayAuthenticator } from "./gateway-auth.js";
+import {
+  requireSimpleManagementToken,
+  type GatewayAuthenticator,
+} from "./gateway-auth.js";
 import { openLinuxTools, mergeLinuxTools } from "./linux-tools-host.js";
 import type { LinuxToolsHost } from "@kaguya/runtime";
 import type { ActionProvider } from "@kaguya/sdk";
@@ -129,10 +125,7 @@ export async function closeServerMcp(host: McpHost) {
     throw new Error("server-tools-cleanup-unconfirmed");
   linuxHosts.delete(host);
 }
-export function mcpRuntimeOptions(
-  host: McpHost,
-  existing?: NativeToolLoopOptions,
-) {
+function mcpRuntimeOptions(host: McpHost, existing?: NativeToolLoopOptions) {
   const snapshot = host.snapshot();
   if (!snapshot.nativeTools.registrations.length)
     return {
@@ -237,14 +230,7 @@ export function registerMcpRoutes(
   app.post(
     "/api/mcp/read",
     {
-      onRequest: async (request, reply) => {
-        const token =
-          /^Bearer[ \t]+(.+)$/i.exec(
-            request.headers.authorization ?? "",
-          )?.[1] ?? "";
-        if (!(await auth.authorize(token, "management")))
-          return reply.code(401).send({ error: "unauthorized" });
-      },
+      onRequest: requireSimpleManagementToken(auth, { noStore: false }),
     },
     async (request, reply) => {
       const parsed = requestSchema.safeParse(request.body);

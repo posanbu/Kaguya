@@ -1,18 +1,6 @@
 /**
- * 架构说明：本模块为 database 包及其消费者的集成测试提供两种隔离的 `KaguyaDatabase`：
- * 内存 PGlite，以及真实 PostgreSQL 的临时 schema。
- * createTestingDatabase 的可选 vector 标记只为离线 pgvector 集成测试加载 WASM 扩展。
- * 主要职责：`createTestingDatabase` 创建 PGlite；`createPostgresTestingDatabase` 与
- * `createPostgresTestingDatabaseScope` 生成安全的 schema 名，用管理连接创建/销毁 schema，
- * 并以 PostgreSQL startup options 固定测试连接的 search_path。单键事务 advisory lock
- * 通过 schema 内函数映射到该测试的锁空间，避免并行测试共享生产仓储的常量锁。
- * 同一 schema 内及重连后的互斥语义不变。scope 允许在最终清理前关闭和
- * 重连 pool；两者都不自动准备 schema。
- * 代码库关系：PGlite 适配器位于 `pglite-driver.ts`；生产 `driver.ts` 提供 `PgDatabase`；
- * PostgreSQL ledger contract 仅通过本模块获得真实服务 factory，调用方仍只使用 `KaguyaDatabase`。
- * 输入输出与副作用：每次 factory 都分配独立数据库空间，调用方负责 prepareSchema 和 close；
- * schema scope 的最终 close 先关闭测试 pool，再 DROP SCHEMA CASCADE 并关闭管理连接，创建
- * 失败亦清理；单次连接 close 不会重建或清空 schema。
+ * 为集成测试提供两类隔离的 `KaguyaDatabase`：内存 PGlite，以及真实 PostgreSQL 的独立临时 schema。
+ * 每个临时 schema 拥有专属连接池、固定 `search_path` 和独立 advisory lock 空间，避免并行测试互相阻塞。
  */
 import { randomUUID } from "node:crypto";
 
@@ -206,48 +194,8 @@ class SchemaIsolatedPostgresTestingScope implements PostgresTestingDatabaseScope
   }
 }
 
-class SchemaIsolatedPostgresConnection implements SqlDatabase {
-  #closed = false;
-
-  constructor(
-    private readonly testing: PgDatabase,
-    private readonly scope: SchemaIsolatedPostgresTestingScope,
-  ) {}
-
-  query<Row extends Record<string, unknown>>(
-    text: string,
-    values?: readonly unknown[],
-  ): Promise<SqlResult<Row>> {
-    return this.testing.query(text, values);
-  }
-
-  exec(sql: string): Promise<void> {
-    return this.testing.exec(sql);
-  }
-
-  transaction<Result>(
-    run: (tx: SqlTransaction) => Promise<Result>,
-  ): Promise<Result> {
-    return this.testing.transaction(run);
-  }
-
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    try {
-      await this.testing.close();
-    } finally {
-      await this.scope.release(this);
-    }
-  }
-}
-
-class ScopeFinalizingPostgresDatabase implements SqlDatabase {
-  constructor(
-    private readonly database: SqlDatabase,
-    private readonly scope: PostgresTestingDatabaseScope,
-  ) {}
-
+abstract class ForwardingPostgresDatabase implements SqlDatabase {
+  constructor(protected readonly database: SqlDatabase) {}
   query<Row extends Record<string, unknown>>(
     text: string,
     values?: readonly unknown[],
@@ -263,6 +211,38 @@ class ScopeFinalizingPostgresDatabase implements SqlDatabase {
     run: (tx: SqlTransaction) => Promise<Result>,
   ): Promise<Result> {
     return this.database.transaction(run);
+  }
+
+  abstract close(): Promise<void>;
+}
+
+class SchemaIsolatedPostgresConnection extends ForwardingPostgresDatabase {
+  #closed = false;
+
+  constructor(
+    database: PgDatabase,
+    private readonly scope: SchemaIsolatedPostgresTestingScope,
+  ) {
+    super(database);
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    try {
+      await this.database.close();
+    } finally {
+      await this.scope.release(this);
+    }
+  }
+}
+
+class ScopeFinalizingPostgresDatabase extends ForwardingPostgresDatabase {
+  constructor(
+    database: SqlDatabase,
+    private readonly scope: PostgresTestingDatabaseScope,
+  ) {
+    super(database);
   }
 
   close(): Promise<void> {

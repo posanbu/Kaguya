@@ -2,6 +2,7 @@
  * 持续 Agent 的执行投影。事务先追加 Information，再更新可重建投影。
  * 操作 ID 固定请求，版本检查防止丢更新。一个 Agent 共用主活动槽和每日预算。
  */
+import { memoryScope } from "@kaguya/memory";
 import { randomUUID } from "node:crypto";
 import {
   activitySchema,
@@ -22,14 +23,13 @@ import {
   type ActionExecution,
 } from "@kaguya/sdk";
 import {
-  freezeInformationAtom,
   informationAtomSchema,
   nativeMemorySnapshotSchema,
   activityChangeSchema,
   type NativeMemorySnapshot,
   type ContinuityHost,
 } from "@kaguya/schema";
-import { appendInformationAtom } from "./information-repository.js";
+import { appendRegisteredFact } from "./information-repository.js";
 import { actionDigest, PostgresActionStore } from "./action-store.js";
 import {
   continuityDeliveryProof,
@@ -96,6 +96,28 @@ export const continuityDay = (at: Date, timeZone: string) =>
     day: "2-digit",
   }).format(at);
 
+async function readHead(
+  tx: SqlTransaction,
+  agentId: string,
+): Promise<Head | undefined> {
+  return (
+    await tx.query<Head>(
+      "SELECT * FROM information_continuity_agents WHERE agent_id=$1",
+      [agentId],
+    )
+  ).rows[0];
+}
+async function dailyUsage(tx: SqlTransaction, agentId: string, day: string) {
+  return (
+    (
+      await tx.query<{ used: number }>(
+        "SELECT used FROM information_continuity_budget WHERE agent_id=$1 AND day=$2",
+        [agentId, day],
+      )
+    ).rows[0]?.used ?? 0
+  );
+}
+
 export class PostgresContinuityStore implements ContinuityAccess {
   constructor(
     private readonly db: SqlDatabase,
@@ -144,12 +166,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
     });
   }
   private async head(tx: SqlTransaction, agentId: string): Promise<Head> {
-    const head = (
-      await tx.query<Head>(
-        "SELECT * FROM information_continuity_agents WHERE agent_id=$1",
-        [agentId],
-      )
-    ).rows[0];
+    const head = await readHead(tx, agentId);
     if (!head) throw new Error("continuity-not-configured");
     return head;
   }
@@ -164,14 +181,11 @@ export class PostgresContinuityStore implements ContinuityAccess {
     informationId: string = randomUUID(),
     contextId?: string,
   ) {
-    await tx.query(
-      "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-      [kind],
-    );
-    const atom = freezeInformationAtom(
-      informationAtomSchema.parse({
+    await appendRegisteredFact(
+      tx,
+      kind,
+      () => ({
         informationId,
-        kind,
         occurredAt: this.now().toISOString(),
         source: "runtime:continuity",
         payload,
@@ -186,12 +200,36 @@ export class PostgresContinuityStore implements ContinuityAccess {
               : [],
           ),
       }),
+      [
+        { relation: "core:uses-context", required: false, multiple: true },
+        { relation: "core:context", required: false, multiple: false },
+      ],
     );
-    await appendInformationAtom(tx, atom, [
-      { relation: "core:uses-context", required: false, multiple: true },
-      { relation: "core:context", required: false, multiple: false },
-    ]);
     return informationId;
+  }
+  private async updateActivity(
+    tx: SqlTransaction,
+    payload: {
+      agentId: string;
+      activity: Activity;
+      policyChange?: string;
+      boundary?: string;
+      operationId?: string;
+    },
+    refs: readonly string[],
+  ) {
+    const activity = payload.activity;
+    await this.fact(
+      tx,
+      "agent.continuity.activity.v1",
+      payload,
+      refs,
+      activity.informationId,
+    );
+    await tx.query(
+      "UPDATE information_continuity_activities SET state=$2,value=$3::jsonb WHERE id=$1",
+      [activity.id, activity.state, JSON.stringify(activity)],
+    );
   }
   async configure(
     input: ContinuityOperation & { policy: ContinuityPolicy; basis: string[] },
@@ -202,12 +240,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
       input.operationId,
       { kind: "configure", ...input },
       async (tx) => {
-        const old = (
-          await tx.query<Head>(
-            "SELECT * FROM information_continuity_agents WHERE agent_id=$1",
-            [input.agentId],
-          )
-        ).rows[0];
+        const old = await readHead(tx, input.agentId);
         this.version(old?.revision ?? 0, input.expectedRevision);
         // 时区切换重算新当地日期的实际调用，同时保守继承旧日期已用额度。
         const newDay = continuityDay(this.now(), policy.timeZone);
@@ -298,20 +331,14 @@ export class PostgresContinuityStore implements ContinuityAccess {
                 ? "已重新启用，从保存点继续"
                 : "已停用自主运行，保留保存点",
             });
-            await this.fact(
+            await this.updateActivity(
               tx,
-              "agent.continuity.activity.v1",
               {
                 agentId: input.agentId,
                 activity: next,
                 policyChange: policyId,
               },
               [a.informationId, policyId],
-              next.informationId,
-            );
-            await tx.query(
-              "UPDATE information_continuity_activities SET state=$2,value=$3::jsonb WHERE id=$1",
-              [a.id, next.state, JSON.stringify(next)],
             );
             if (main === a.id && (!policy.enabled || next.state !== "active"))
               main = null;
@@ -435,15 +462,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
             !activity.sources.includes(activity.acceptedFrom!) ||
             !request ||
             request.source !== "runtime:ingress" ||
-            JSON.stringify([
-              request.payload.source.platform,
-              request.payload.source.adapterId,
-              request.payload.source.destination.kind,
-              request.payload.source.destination.userId ??
-                request.payload.source.destination.groupId ??
-                request.payload.source.destination.conversationId ??
-                null,
-            ]) !== activity.scope
+            memoryScope(request.payload.source) !== activity.scope
           )
             throw new Error("unproven-acceptance");
         }
@@ -554,13 +573,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
           if (!head.policy.enabled) throw new Error("autonomy-disabled");
           if (head.chat_run_id) throw new Error("main-slot-busy");
           const day = continuityDay(this.now(), head.policy.timeZone);
-          const used =
-            (
-              await tx.query<{ used: number }>(
-                "SELECT used FROM information_continuity_budget WHERE agent_id=$1 AND day=$2",
-                [input.agentId, day],
-              )
-            ).rows[0]?.used ?? 0;
+          const used = await dailyUsage(tx, input.agentId, day);
           if (used >= head.policy.dailyModelCalls)
             throw new Error("autonomous-budget-exhausted");
           if (old.reevaluationRequired && change.reevaluationRequired !== false)
@@ -710,13 +723,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
       async (tx) => {
         const head = await this.head(tx, input.agentId);
         const day = continuityDay(this.now(), head.policy.timeZone);
-        const used =
-          (
-            await tx.query<{ used: number }>(
-              "SELECT used FROM information_continuity_budget WHERE agent_id=$1 AND day=$2",
-              [input.agentId, day],
-            )
-          ).rows[0]?.used ?? 0;
+        const used = await dailyUsage(tx, input.agentId, day);
         const allowed =
           head.policy.enabled && used < head.policy.dailyModelCalls;
         const remaining = Math.max(
@@ -767,7 +774,6 @@ export class PostgresContinuityStore implements ContinuityAccess {
           throw new Error("future-internal-source");
         const basis = await tx.query<{
           kind: string;
-          source: string;
           payload: any;
           occurred_at: string;
         }>(
@@ -798,15 +804,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
             source.text !==
               `${choice.reason}。选择：${choice.action}。下一步：${choice.nextStep}` ||
             !address ||
-            JSON.stringify([
-              address.platform,
-              address.adapterId,
-              address.destination.kind,
-              address.destination.userId ??
-                address.destination.groupId ??
-                address.destination.conversationId ??
-                null,
-            ]) !== source.scope
+            memoryScope(address) !== source.scope
           )
             throw new Error("unproven-internal-choice");
           source.occurredAt = new Date(decision.occurred_at).toISOString();
@@ -1012,7 +1010,6 @@ export class PostgresContinuityStore implements ContinuityAccess {
           await tx.query<{
             value: Activity;
             completed_id: string;
-            spec: any;
             payload: any;
             original: unknown;
             attempt_id: string | null;
@@ -1065,18 +1062,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
           )
         ).rows[0]?.payload;
         const address = accepted?.source;
-        if (
-          !address ||
-          JSON.stringify([
-            address.platform,
-            address.adapterId,
-            address.destination.kind,
-            address.destination.userId ??
-              address.destination.groupId ??
-              address.destination.conversationId ??
-              null,
-          ]) !== intent.scope
-        )
+        if (!address || memoryScope(address) !== intent.scope)
           throw new Error("autonomous-delivery-scope-denied");
         const decisionInformationId = await this.fact(
           tx,
@@ -1168,15 +1154,11 @@ export class PostgresContinuityStore implements ContinuityAccess {
       const destination = p.target;
       if (
         !destination ||
-        JSON.stringify([
-          p.platform,
-          p.adapterId,
-          destination.kind,
-          destination.userId ??
-            destination.groupId ??
-            destination.conversationId ??
-            null,
-        ]) !== plan.scope
+        memoryScope({
+          platform: p.platform,
+          adapterId: p.adapterId,
+          destination,
+        }) !== plan.scope
       )
         continue;
       const activity = (
@@ -1332,21 +1314,10 @@ export class PostgresContinuityStore implements ContinuityAccess {
     scope: string,
     asOf: string,
   ): Promise<ContinuityView | null> {
-    const head = (
-      await tx.query<Head>(
-        "SELECT * FROM information_continuity_agents WHERE agent_id=$1",
-        [agentId],
-      )
-    ).rows[0];
+    const head = await readHead(tx, agentId);
     if (!head) return null;
     const day = continuityDay(new Date(asOf), head.policy.timeZone);
-    const used =
-      (
-        await tx.query<{ used: number }>(
-          "SELECT used FROM information_continuity_budget WHERE agent_id=$1 AND day=$2",
-          [agentId, day],
-        )
-      ).rows[0]?.used ?? 0;
+    const used = await dailyUsage(tx, agentId, day);
     const activities = (
       await tx.query<{ value: Activity }>(
         "SELECT value FROM information_continuity_activities WHERE agent_id=$1 AND scope=ANY($2::text[]) ORDER BY (id=$3) DESC,(state=ANY($4::text[])) DESC,(value->>'updatedAt') DESC,id LIMIT 101",
@@ -1535,18 +1506,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
     )
       return null;
     const source = row.atom.payload.source as any;
-    if (
-      JSON.stringify([
-        source.platform,
-        source.adapterId,
-        source.destination.kind,
-        source.destination.userId ??
-          source.destination.groupId ??
-          source.destination.conversationId ??
-          null,
-      ]) !== scope
-    )
-      return null;
+    if (memoryScope(source) !== scope) return null;
     return row;
   }
   /** 宿主专用：工具循环只能在持久安全边界推进或释放主活动槽。 */
@@ -1627,16 +1587,10 @@ export class PostgresContinuityStore implements ContinuityAccess {
             ? null
             : old.suspension,
       });
-      await this.fact(
+      await this.updateActivity(
         tx,
-        "agent.continuity.activity.v1",
         { agentId, activity: next, boundary: mode },
         [old.informationId, runInformationId],
-        next.informationId,
-      );
-      await tx.query(
-        "UPDATE information_continuity_activities SET state=$2,value=$3::jsonb WHERE id=$1",
-        [old.id, next.state, JSON.stringify(next)],
       );
       const nextMain =
         head.main_activity_id === old.id
@@ -1669,11 +1623,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
     await this.recoverCoordination();
     return this.db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(7149321)");
-      const head = (
-        await tx.query<Head>(
-          "SELECT * FROM information_continuity_agents WHERE agent_id='kaguya'",
-        )
-      ).rows[0];
+      const head = await readHead(tx, "kaguya");
       if (!head) return true;
       const run = (
         await tx.query<{ spec: any; stopped_id: string | null }>(
@@ -1716,20 +1666,14 @@ export class PostgresContinuityStore implements ContinuityAccess {
           interruptedBy: runInformationId,
           reason: "聊天工具需要暂时使用主行动槽",
         });
-        await this.fact(
+        await this.updateActivity(
           tx,
-          "agent.continuity.activity.v1",
           {
             agentId: "kaguya",
             activity: a,
             operationId: `chat-pause:${runInformationId}`,
           },
           [old.informationId, runInformationId],
-          a.informationId,
-        );
-        await tx.query(
-          "UPDATE information_continuity_activities SET state=$2,value=$3::jsonb WHERE id=$1",
-          [a.id, a.state, JSON.stringify(a)],
         );
         await tx.query(
           "UPDATE information_continuity_agents SET revision=revision+1,main_activity_id=$1 WHERE agent_id='kaguya'",
@@ -1758,11 +1702,7 @@ export class PostgresContinuityStore implements ContinuityAccess {
   async releaseChat(runInformationId: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(7149321)");
-      const head = (
-        await tx.query<Head>(
-          "SELECT * FROM information_continuity_agents WHERE agent_id='kaguya'",
-        )
-      ).rows[0];
+      const head = await readHead(tx, "kaguya");
       if (!head) return;
       if (head.chat_run_id === runInformationId) {
         await this.fact(
@@ -1800,20 +1740,14 @@ export class PostgresContinuityStore implements ContinuityAccess {
           interruptedBy: null,
           reason: "聊天工具已释放主槽，从活动保存点继续",
         });
-        await this.fact(
+        await this.updateActivity(
           tx,
-          "agent.continuity.activity.v1",
           {
             agentId: "kaguya",
             activity: a,
             operationId: `chat-resume:${runInformationId}`,
           },
           [old.informationId, runInformationId],
-          a.informationId,
-        );
-        await tx.query(
-          "UPDATE information_continuity_activities SET state=$2,value=$3::jsonb WHERE id=$1",
-          [a.id, a.state, JSON.stringify(a)],
         );
         await tx.query(
           "UPDATE information_continuity_agents SET revision=revision+1 WHERE agent_id='kaguya'",

@@ -25,7 +25,7 @@ import type { InformationSelectorLedger } from "@kaguya/sdk";
 const PAGE_SIZE = 100;
 const WEB_ADAPTER_ID = "web.ui.main";
 
-export interface WebChatHistoryQuery {
+interface WebChatHistoryQuery {
   readonly conversationId: string;
   readonly afterInbound?: string;
   readonly afterOutbound?: string;

@@ -1,19 +1,12 @@
 /**
- * 每步从独立媒体快照重新追加输入图像，文字历史裁剪先移除上一轮宿主媒体块，不消耗文字/工具预算。
- * 原点不含路由；首轮冻结模型绑定，重启后每步核验，关闭 native 或更改配置即停止原 run。
- * projectNativeToolResults 只读原图，关联图片和完整工具批次共同裁剪，闭合旧图片不永久占用预算。
- * 功能概述：协调 Heavy 单步模型与 W3 行动，不把 provider execute 装进 LLM SDK。
- * NativeToolLoop 固定宿主目录/预算，按持久步骤恢复调用和实际回执；校验拒绝也按实际投影执行输出预算。
- * cancel 先停 run 再调用 W3。
- * nativeToolWireName 生成稳定无点号别名，fitToolTranscript 校验调用与结果的角色、ID 和工具名，按完整交互裁剪，保留图像与开放配对。
- * Runtime 装配本类，Memory/W5/W7/W8 共用注册端口。授权、目标及环境绑定只来自宿主回调。
+ * 协调 Heavy 单步模型调用与持久化行动执行器的原生工具循环（`NativeToolLoop`），不在 LLM SDK 内直接执行副作用。
+ * 首轮冻结模型绑定与工具目录，每步按持久历史裁剪文本与媒体上下文；取消时先停止 run 再向行动执行器转发。
  */
+import { actionAuthorizationBinding } from "./action.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  actionBasisDigest,
   actionDigest,
-  actionExecutionDigest,
   type KaguyaDatabase,
   type NativeToolRunRow,
   type NativeToolCallRow,
@@ -797,13 +790,7 @@ export class NativeToolLoop {
       id: intent.authorizationId,
       scope: intent.scope,
       version: intent.authorizationVersion,
-      providerId: intent.providerId,
-      executor: intent.executor,
-      targetDigest: actionDigest(intent.target),
-      argumentsDigest: actionDigest(intent.arguments),
-      operationId: intent.operationId,
-      basisDigest: actionBasisDigest(intent),
-      executionDigest: actionExecutionDigest(intent),
+      ...actionAuthorizationBinding(intent),
       expiresAt: intent.deadline,
       causeInformationId: cause,
     });
@@ -976,13 +963,7 @@ export class NativeToolLoop {
       id: readAuthorizationId,
       scope: spec.scope,
       version: 1,
-      providerId: action.intent.providerId,
-      executor: action.intent.executor,
-      targetDigest: actionDigest(action.intent.target),
-      argumentsDigest: actionDigest(action.intent.arguments),
-      operationId: action.intent.operationId,
-      basisDigest: actionBasisDigest(action.intent),
-      executionDigest: actionExecutionDigest(action.intent),
+      ...actionAuthorizationBinding(action.intent),
       expiresAt: new Date(Date.now() + 60000).toISOString(),
       causeInformationId: call.completed_id,
     });
@@ -1072,13 +1053,7 @@ export class NativeToolLoop {
         id: control.authorizationId,
         scope: spec.scope,
         version: 1,
-        providerId: view.intent.providerId,
-        executor: view.intent.executor,
-        targetDigest: actionDigest(view.intent.target),
-        argumentsDigest: actionDigest(view.intent.arguments),
-        operationId: view.intent.operationId,
-        basisDigest: actionBasisDigest(view.intent),
-        executionDigest: actionExecutionDigest(view.intent),
+        ...actionAuthorizationBinding(view.intent),
         expiresAt: control.deadline,
         causeInformationId: causeId,
       });

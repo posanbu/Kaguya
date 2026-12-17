@@ -42,7 +42,7 @@ import "./request-surface.css";
 type SurfaceComponent = NonNullable<
   NonNullable<InspectionModule["inspection"]>["surface"]
 >["components"][number];
-export type RequestBrowser = Extract<
+type RequestBrowser = Extract<
   SurfaceComponent,
   { type: "model-request-browser" }
 >;
@@ -189,9 +189,7 @@ export function RequestSurface({
           </p>
         </div>
       ) : (
-        <div
-          className={`request-list${heavy ? " request-list-heavy" : ""}`}
-        >
+        <div className={`request-list${heavy ? " request-list-heavy" : ""}`}>
           <div className="request-columns" aria-hidden="true">
             <span>时间</span>
             <span>触发消息</span>

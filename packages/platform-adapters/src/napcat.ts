@@ -178,14 +178,7 @@ export class NapCatActionClient
     const receipt = new Promise<PlatformDeliveryReceipt>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(echo);
-        resolve({
-          ok: false,
-          outcome: "unknown",
-          adapterId: this.options.adapterId,
-          platform: "qq",
-          target,
-          error: "NapCat action timed out",
-        });
+        resolve(this.unknownReceipt(target, "NapCat action timed out"));
       }, this.options.timeoutMs);
       this.pending.set(echo, { target, resolve, timer });
     });
@@ -243,28 +236,27 @@ export class NapCatActionClient
     }
 
     pending.resolve({
+      ...this.unknownReceipt(pending.target, extractError(body)),
+      raw: message,
+    });
+  }
+
+  private unknownReceipt(target: PlatformMessageTarget, error: string) {
+    return {
       ok: false,
       outcome: "unknown",
       adapterId: this.options.adapterId,
       platform: "qq",
-      target: pending.target,
-      error: extractError(body),
-      raw: message,
-    });
+      target,
+      error,
+    } as const;
   }
 
   private rejectAll(error: string): void {
     for (const [echo, pending] of this.pending) {
       this.pending.delete(echo);
       clearTimeout(pending.timer);
-      pending.resolve({
-        ok: false,
-        outcome: "unknown",
-        adapterId: this.options.adapterId,
-        platform: "qq",
-        target: pending.target,
-        error,
-      });
+      pending.resolve(this.unknownReceipt(pending.target, error));
     }
   }
 }

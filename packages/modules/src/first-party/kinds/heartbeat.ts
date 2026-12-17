@@ -5,7 +5,7 @@
  */
 import { platformDestinationSchema, z } from "@kaguya/schema";
 import { defineInformationKind } from "@kaguya/sdk";
-import { nonBlankString } from "./shared.js";
+import { contextReference, nonBlankString } from "./shared.js";
 import { inboundTextInformationKind } from "./message.js";
 
 const heartbeatReasonSchema = z.enum([
@@ -38,11 +38,7 @@ export const attentionArousalActivityInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: [inboundTextInformationKind.kind],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -99,11 +95,7 @@ export const heartbeatScheduledInformationKind = defineInformationKind({
   ]),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: true,
@@ -230,11 +222,7 @@ export const turnCandidateInformationKind = defineInformationKind({
   ]),
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -264,11 +252,7 @@ export const observationWakeInformationKind = defineInformationKind({
       targetKinds: [inboundTextInformationKind.kind],
     },
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "agent:turn-candidate": {
       required: true,
       multiple: false,

@@ -1,8 +1,6 @@
 /**
- * 功能概述：模块详情页静态模板编辑区，明确所属、变量、组成关系和默认/本地来源。
- * 主要职责：TemplatesEditor 管理每个模板草稿；保存和恢复使用整组 revision，失败保留输入。
- * 代码库关系：#152 插槽传递 definitionId/token；客户端调用独立认证路由，无运行时渲染预览。
- * 输入输出与副作用：只写 local 覆盖，默认源码只读；成功提示重启，导航保护所有未保存草稿。
+ * 模块详情页的本地 Prompt 模板编辑区，只读展示默认源码并支持编辑或恢复本地覆盖。
+ * 由 `DeveloperConsole` 通过详情插槽注入，以整组 revision 并发保存并保护未保存草稿。
  */
 import "./module-editors.css";
 import { Button } from "./components/ui.js";

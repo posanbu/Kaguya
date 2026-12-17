@@ -1,3 +1,4 @@
+import { startCancellableRead } from "./cancellable-read.js";
 import { useEffect, useState } from "react";
 import type { ContinuityView, Activity } from "@kaguya/schema";
 import {
@@ -64,21 +65,16 @@ export function ContinuityPanel({
   const [pending, setPending] = useState<Pending | null>(null);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    const controller = new AbortController();
     setError("");
     setView(undefined);
-    void getContinuousAgent({ token }, scope, controller.signal).then(
+    return startCancellableRead(
+      (signal) => getContinuousAgent({ token }, scope, signal),
       (data) => {
-        if (!controller.signal.aborted) {
-          setView(data.view);
-          setScopes(data.scopes);
-        }
+        setView(data.view);
+        setScopes(data.scopes);
       },
-      () => {
-        if (!controller.signal.aborted) setError("活动读取失败。请刷新重试。");
-      },
+      () => setError("活动读取失败。请刷新重试。"),
     );
-    return () => controller.abort();
   }, [token, scope, revision, refresh]);
   async function act(operation: Pending) {
     setPending(operation);

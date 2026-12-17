@@ -120,6 +120,42 @@ function contextId(atom: DeepReadonly<InformationAtom>): InformationId {
   return refs[0]!.informationId;
 }
 
+function authorizationReferences(root: InformationId, turn: InformationId) {
+  return [
+    { relation: "core:context", informationId: root },
+    { relation: "core:uses-context", informationId: turn },
+  ];
+}
+function intentReferences(
+  root: InformationId,
+  cause: InformationId,
+  authorization: InformationId,
+  turn: Pick<
+    FrozenRoutingTurn,
+    "claimInformationId" | "candidateInformationId"
+  >,
+) {
+  return [
+    { relation: "core:context", informationId: root },
+    { relation: "core:caused-by", informationId: cause },
+    { relation: "agent:target-authorization", informationId: authorization },
+    { relation: "core:uses-context", informationId: authorization },
+    { relation: "agent:turn-claim", informationId: turn.claimInformationId },
+    {
+      relation: "agent:turn-candidate",
+      informationId: turn.candidateInformationId,
+    },
+  ];
+}
+function parseAssistantContent(assistant: DeepReadonly<InformationAtom>) {
+  return outboundMessageContentSchema.safeParse({
+    kind: "content",
+    text: assistant.payload.text,
+    segments: assistant.payload.contentSegments,
+    requestInformationId: assistant.payload.mediaRequestInformationId,
+  });
+}
+
 export class MessageTargetService implements MessageAuthorization {
   readonly #candidates = new Map<string, Candidate>();
   readonly #approvals = new Map<string, Approval>();
@@ -502,10 +538,10 @@ export class MessageTargetService implements MessageAuthorization {
         source: "runtime:message-target",
         occurredAt: this.now().toISOString(),
         payload: { background, resolution },
-        references: [
-          { relation: "core:context", informationId: contextId(turn) },
-          { relation: "core:uses-context", informationId: turn.informationId },
-        ],
+        references: authorizationReferences(
+          contextId(turn),
+          turn.informationId,
+        ),
       },
     );
     this.#routeCandidates.set(turn.informationId, routes);
@@ -587,10 +623,10 @@ export class MessageTargetService implements MessageAuthorization {
           instruction: action.target.instruction,
           expiresAt: new Date(candidate.expires).toISOString(),
         },
-        references: [
-          { relation: "core:context", informationId: contextId(turn) },
-          { relation: "core:uses-context", informationId: turn.informationId },
-        ],
+        references: authorizationReferences(
+          contextId(turn),
+          turn.informationId,
+        ),
       },
     );
     const conversation = await this.conversation(turn);
@@ -617,26 +653,12 @@ export class MessageTargetService implements MessageAuthorization {
           turn: provenance,
           memoryInformationIds: [],
         },
-        references: [
-          { relation: "core:context", informationId: contextId(turn) },
-          { relation: "core:caused-by", informationId: decision.informationId },
-          {
-            relation: "agent:target-authorization",
-            informationId: authorization.informationId,
-          },
-          {
-            relation: "core:uses-context",
-            informationId: authorization.informationId,
-          },
-          {
-            relation: "agent:turn-claim",
-            informationId: payload.claimInformationId,
-          },
-          {
-            relation: "agent:turn-candidate",
-            informationId: payload.candidateInformationId,
-          },
-        ],
+        references: intentReferences(
+          contextId(turn),
+          decision.informationId,
+          authorization.informationId,
+          provenance,
+        ),
       },
     );
     approval.intentId = intent.informationId;
@@ -801,9 +823,7 @@ export class MessageTargetService implements MessageAuthorization {
     const turn = await this.read(parsed.sourceTurnContextInformationId);
     if (turn.kind !== "agent.router.turn.context.completed")
       throw new Error("invalid-source-turn");
-    const sourceTurn = turnContextCompletedInformationKind.payloadSchema.parse(
-      turn.payload,
-    ) as unknown as FrozenRoutingTurn;
+    turnContextCompletedInformationKind.payloadSchema.parse(turn.payload);
     const provenance = {
       candidateInformationId: String(turn.payload.candidateInformationId),
       claimInformationId: String(turn.payload.claimInformationId),
@@ -826,10 +846,7 @@ export class MessageTargetService implements MessageAuthorization {
           instruction: parsed.instruction,
           expiresAt: new Date(candidate.expires).toISOString(),
         },
-        references: [
-          { relation: "core:context", informationId: root },
-          { relation: "core:uses-context", informationId: turn.informationId },
-        ],
+        references: authorizationReferences(root, turn.informationId),
       },
     );
     // 独立 candidate/claim 防止复用已关闭来源 turn 的终态槽；原观察触发仅保留溯源。
@@ -901,26 +918,12 @@ export class MessageTargetService implements MessageAuthorization {
           turn: approvedTurn,
           memoryInformationIds: [],
         },
-        references: [
-          { relation: "core:context", informationId: root },
-          {
-            relation: "core:caused-by",
-            informationId: authorization.informationId,
-          },
-          {
-            relation: "agent:target-authorization",
-            informationId: authorization.informationId,
-          },
-          {
-            relation: "core:uses-context",
-            informationId: authorization.informationId,
-          },
-          { relation: "agent:turn-claim", informationId: claim.informationId },
-          {
-            relation: "agent:turn-candidate",
-            informationId: isolatedCandidate.informationId,
-          },
-        ],
+        references: intentReferences(
+          root,
+          authorization.informationId,
+          authorization.informationId,
+          approvedTurn,
+        ),
       },
     );
     approval.intentId = intent.informationId;
@@ -1105,12 +1108,7 @@ export class MessageTargetService implements MessageAuthorization {
     )
       throw new Error("target-authorization-required");
     if (assistant.payload.text.length === 0) {
-      const content = outboundMessageContentSchema.safeParse({
-        kind: "content",
-        text: assistant.payload.text,
-        segments: assistant.payload.contentSegments,
-        requestInformationId: assistant.payload.mediaRequestInformationId,
-      });
+      const content = parseAssistantContent(assistant);
       if (
         !content.success ||
         content.data.kind !== "content" ||
@@ -1221,17 +1219,7 @@ export class MessageTargetService implements MessageAuthorization {
       );
       if (!parsedMessage.success) return false;
       const message = parsedMessage.data;
-      const approvedText =
-        message &&
-        typeof message === "object" &&
-        "kind" in message &&
-        (message.kind === "text" ||
-          message.kind === "audio" ||
-          message.kind === "content") &&
-        "text" in message &&
-        typeof message.text === "string"
-          ? message.text
-          : undefined;
+      const approvedText = message.kind === "reply" ? undefined : message.text;
       if (
         !approval.confirmed ||
         approvedText !== approval.text ||
@@ -1245,12 +1233,7 @@ export class MessageTargetService implements MessageAuthorization {
         assistant.payload.contentSegments !== undefined
       ) {
         if (message.kind !== "content") return false;
-        const staged = outboundMessageContentSchema.safeParse({
-          kind: "content",
-          text: assistant.payload.text,
-          segments: assistant.payload.contentSegments,
-          requestInformationId: assistant.payload.mediaRequestInformationId,
-        });
+        const staged = parseAssistantContent(assistant);
         if (
           !staged.success ||
           staged.data.kind !== "content" ||

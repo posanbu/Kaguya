@@ -1,8 +1,6 @@
 /**
- * 功能概述：将 W1 原冻结观察和独立消费者进度投影成只读目录/详情，不调用 discover 或 finish。
- * observations 按不可变 observation ID 分页；observation 保留 manifest 与尝试记录；progress
- * 分开显示发现、分配、连续成功范围及失败缺口。source 引用逐条核对 scope，缺失不会变成成功。
- * 代码库关系：inspection-domain 路由调用；database/inspection-reader 在同一只读快照提供原表。
+ * 只读投影持久化冻结观察与各消费者进度目录/详情，按不可变 observation ID 分页，
+ * 分别展示发现、分配、连续成功区间与失败缺口；逐条核对来源 scope，不触发运行副作用。
  */
 import {
   inspectionObservationPageSchema,
@@ -18,7 +16,7 @@ import {
   serialMap,
 } from "./inspection-domain-common.js";
 
-export const observationSummary = (o: InspectionRow) => ({
+const observationSummary = (o: InspectionRow) => ({
   observationId: o.observation_id,
   sceneId: o.scene_id,
   consumerId: o.consumer_id,
@@ -38,20 +36,22 @@ export const observationSummary = (o: InspectionRow) => ({
 export function observationInspection(d: DomainReader) {
   return {
     observations: (input: unknown) =>
-      d.read(input, "observations", async (r, q, meta, before, cursor) => {
+      d.read(input, "observations", async (r, q, meta, before, paginate) => {
         const rows = await r.observations(
-            q.scope,
-            q.consumerId ?? null,
-            before,
-            q.limit + 1,
-          ),
-          page = rows.slice(0, q.limit);
+          q.scope,
+          q.consumerId ?? null,
+          before,
+          q.limit + 1,
+        );
+        const { page, nextCursor, truncated } = paginate(
+          rows,
+          (last) => last.observation_id,
+        );
         return inspectionObservationPageSchema.parse({
           ...meta,
           items: page.map(observationSummary),
-          nextCursor:
-            rows.length > q.limit ? cursor(page.at(-1)!.observation_id) : null,
-          truncated: rows.length > q.limit,
+          nextCursor,
+          truncated,
         });
       }),
     observation: (id: string, input: unknown) =>
@@ -107,14 +107,17 @@ export function observationInspection(d: DomainReader) {
         });
       }),
     progress: (input: unknown) =>
-      d.read(input, "progress", async (r, q, meta, before, cursor) => {
+      d.read(input, "progress", async (r, q, meta, before, paginate) => {
         const rows = await r.progress(
-            q.scope,
-            q.consumerId ?? null,
-            before,
-            q.limit + 1,
-          ),
-          page = rows.slice(0, q.limit);
+          q.scope,
+          q.consumerId ?? null,
+          before,
+          q.limit + 1,
+        );
+        const { page, nextCursor, truncated } = paginate(
+          rows,
+          (last) => last.stream_id,
+        );
         const items = await serialMap(page, async (p) => {
           const holes = await r.holes(p.stream_id);
           return {
@@ -147,9 +150,8 @@ export function observationInspection(d: DomainReader) {
         return inspectionProgressPageSchema.parse({
           ...meta,
           items,
-          nextCursor:
-            rows.length > q.limit ? cursor(page.at(-1)!.stream_id) : null,
-          truncated: rows.length > q.limit,
+          nextCursor,
+          truncated,
         });
       }),
   };

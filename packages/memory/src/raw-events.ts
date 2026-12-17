@@ -1,5 +1,4 @@
 /** Immutable Information copies and one evidence-bound readable wrapper per semantic Kind. */
-/** Immutable Information copies and one evidence-bound readable wrapper per semantic Kind. */
 import type { EvidenceRecord, PlatformDestination } from "@kaguya/schema";
 import { defineModuleCapability } from "@kaguya/sdk";
 

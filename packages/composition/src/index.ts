@@ -150,18 +150,28 @@ export function createDeterministicModelSelectionResolver(): RuntimeModelSelecti
     },
   });
 }
+function templateIdentity(
+  templates: ReturnType<typeof loadFirstPartyPromptTemplates>,
+  timeZone: AgentIdentity["timeZone"],
+): AgentIdentity {
+  return {
+    name: templates.identityName,
+    aliases: templates.identityAliases,
+    persona: templates.identityPersona,
+    timeZone,
+  };
+}
+
 export function createMessageCatalog(
   configuredIdentity: Pick<AgentIdentity, "timeZone"> = DEFAULT_AGENT_IDENTITY,
   promptTemplates = loadFirstPartyPromptTemplates(),
   qqExpressionEnabled = false,
   continuityEnabled = false,
 ) {
-  const agentIdentity: AgentIdentity = {
-    name: promptTemplates.identityName,
-    aliases: promptTemplates.identityAliases,
-    persona: promptTemplates.identityPersona,
-    timeZone: configuredIdentity.timeZone,
-  };
+  const agentIdentity = templateIdentity(
+    promptTemplates,
+    configuredIdentity.timeZone,
+  );
   return createFirstPartyModuleCatalog({
     rawContextCapability,
     nativeMemoryCapability,
@@ -193,12 +203,7 @@ export function createMessageComposition(
 ) {
   const identity = options.agentIdentity ?? DEFAULT_AGENT_IDENTITY;
   const promptTemplates = loadFirstPartyPromptTemplates();
-  const runtimeIdentity: AgentIdentity = {
-    name: promptTemplates.identityName,
-    aliases: promptTemplates.identityAliases,
-    persona: promptTemplates.identityPersona,
-    timeZone: identity.timeZone,
-  };
+  const runtimeIdentity = templateIdentity(promptTemplates, identity.timeZone);
   const renderStructuredOutputPrompt = loadStructuredOutputPromptRenderer();
   const memoryEnabled =
     (options.memoryEnabled ?? false) &&

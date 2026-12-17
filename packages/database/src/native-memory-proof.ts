@@ -8,9 +8,32 @@
  * 输入输出与副作用：只读指定 sourceIds；保留已拆分身份的绑定，防止重新发布绕过失效；
  * 无法验证的来源不返回证明，由发布边界拒绝。无绑定入站消息属于其实际会话。
  */
-import { canonicalMemorySourceId } from "@kaguya/memory";
+import { type NativeMemoryNode, canonicalMemorySourceId } from "@kaguya/memory";
 import { actionDigest } from "./action-store.js";
 import type { SqlTransaction } from "./driver.js";
+
+export function snapshotNodes<T>(
+  snapshot:
+    | {
+        fixed: readonly T[];
+        recalled?: readonly { node: T }[] | undefined;
+        personCandidates?: readonly { summary: T }[] | undefined;
+      }
+    | undefined,
+) {
+  return [
+    ...(snapshot?.fixed ?? []),
+    ...(snapshot?.recalled ?? []).map((r) => r.node),
+    ...(snapshot?.personCandidates ?? []).map((p) => p.summary),
+  ];
+}
+
+export function referencedProofOwners(node: NativeMemoryNode) {
+  const { proofOwners, experience, sourceIds } = node.metadata;
+  return [...(proofOwners ?? []), ...(experience?.proofOwners ?? [])]
+    .filter((p) => p.sourceIds.some((id) => sourceIds.includes(id)))
+    .map((p) => p.ownerId);
+}
 
 /** 完整证明与旧 owner 依赖分开读取；旧 canonical 的单一 owner 不能填平证明缺口。 */
 export async function persistedSourceProofOwners(

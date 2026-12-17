@@ -4,12 +4,6 @@
  * 代码库关系：共享 testing.ts 的隔离数据库工厂，可在 PGlite 和真实 PostgreSQL 运行。
  * 输入输出与副作用：直接等待数据库 Promise，不使用轮询或 sleep；每例关闭数据库。
  */
-/**
- * 功能概述：验证 Memory 节点／边的持久化契约及新旧 schema 初始化。
- * 主要职责：检查正文保真、标签与时间筛选、更新不重建已删除节点、图截取、方向、去重和级联删除。
- * 代码库关系：共享 testing.ts 的隔离数据库工厂，可在 PGlite 和真实 PostgreSQL 运行。
- * 输入输出与副作用：直接等待数据库 Promise，不使用轮询或 sleep；每例关闭数据库。
- */
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPostgresTestingDatabase,

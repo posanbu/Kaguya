@@ -1,27 +1,7 @@
 /**
- * 模型 requested 可冻结独立媒体字节预算，保持旧纯文本请求兼容；只有受控媒体准备阶段写入。
- * 原生模型绑定保存首次批准的 policy 与非秘密配置摘要；可选字段保留旧任务事实的可读性。
- * 工具单步声明和原始调用随 requested/completed 保存，dispatched 为不自动重发的持久请求凭据。
- * conversationContextInformationKind 注册宿主冻结的背景与目标解析投影，内容日志仅输出目录状态。
- * 出站策略拒绝使用不含 target ID 的失败分支；消费者通过请求引用关联 turn，日志只投影安全字段。
- * Light 的普通请求日志仅投影任务元数据，不包含 Prompt 预览；显式 content detail 保留受控诊断。
- * 功能概述：定义 Runtime 自有的 context、通用 Model Task 生命周期和投递结果 kind，并聚合内建 DAG。
- * Model Task：四个 modelTask*InformationKind 保存任务版本、选择策略、模型、激活来源与 Prompt
- * provenance；终态使用同一 requested 的 status-of，输出仅为 JSON，具体 schema 由调用方拥有。
- * modelTaskInformationKinds 提供独立注册集合；日志默认投影摘要与 Prompt 预览，debug detail
- * 才投影经凭据清理的完整 Prompt 和 provenance，不包含模型输出或 provider 原始响应。
- * 结构化失败记录解析分类；Provider 请求失败另存有界诊断并投影固定处理建议；
- * 旧失败事实仍按原 schema 分支读取，usage/duration 沿用终态指标。
- * modelTaskProvider*Schema 校验 HTTP 状态、固定 code/type/reason 和可选字段组合；
- * providerFailureAction 只从稳定原因生成运维建议，不读取上游原始 message。
- * 主要职责：Runtime definition 约束严格 payload、直接 caused-by/status-of/context 与
- * requested uses-context 引用及脱敏日志投影；`builtInInformationKinds` 原样复用 Engine
- * 与 modules 的 definitions，保证每个字面 kind 只存在一个对象定义。
- * 代码库关系：`runtime.ts` 用聚合集合初始化 Registry；`model-task.ts` 写通用模型任务原子；系统
- * delivery consumer 写 delivered/failed 原子；业务模块接收同一 completed definition 实例。
- * 输入输出与副作用：所有导出都是无 I/O 的 schema/definition/tuple。requested prompt 会把
- * variable provenance 规范为 JSON；projector 不输出 prompt/output/raw 或凭据。
- * 展示契约：中文名称与职责说明由定义直接提供给 Inspection 和 WebUI，稳定 kind 与协议字段保持不变。
+ * 定义 Runtime 自有的运行上下文、通用 Model Task 生命周期、目标背景投影与投递结果 Kind，
+ * 并汇总内建信息原子集合（`builtInInformationKinds`）。
+ * 日志投影默认仅输出安全摘要与运维分类，脱敏后的完整 Prompt 仅在 debug detail 级别投影。
  */
 import { createHash } from "node:crypto";
 
@@ -85,8 +65,7 @@ export type InformationCompiledPrompt = JsonObject & {
 
 export const informationCompiledPromptSchema =
   compiledPromptSchema.transform<InformationCompiledPrompt>(
-    (prompt, context) => {
-      void context;
+    (prompt, _context) => {
       const variables: InformationPromptVariable[] = prompt.variables.map(
         (variable) => ({
           name: variable.name,
@@ -140,6 +119,17 @@ const safeDeliveryBaseShape = {
   target: platformDestinationSchema,
 };
 
+const deliveryRequestReference = {
+  required: true,
+  multiple: false,
+  targetKinds: [deliveryRequestedInformationKind.kind],
+};
+const deliveryResultReferences = {
+  "core:caused-by": deliveryRequestReference,
+  "core:status-of": deliveryRequestReference,
+  "core:context": contextReference,
+};
+
 export const deliveryDeliveredInformationKind = defineInformationKind({
   kind: "core.delivery.delivered",
   displayName: "平台投递成功",
@@ -160,19 +150,7 @@ export const deliveryDeliveredInformationKind = defineInformationKind({
       })
       .strict(),
   ]),
-  references: {
-    "core:caused-by": {
-      required: true,
-      multiple: false,
-      targetKinds: [deliveryRequestedInformationKind.kind],
-    },
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [deliveryRequestedInformationKind.kind],
-    },
-    "core:context": contextReference,
-  },
+  references: deliveryResultReferences,
   log: {
     enabled: true,
     level: "info",
@@ -196,11 +174,7 @@ export const deliveryStartedInformationKind = defineInformationKind({
     "外部发送前保存唯一尝试标识。恢复时已有标识但无回执的投递标记为结果未知。",
   payloadSchema: z.strictObject({ attemptId: nonBlankString }),
   references: {
-    "core:caused-by": {
-      required: true,
-      multiple: false,
-      targetKinds: [deliveryRequestedInformationKind.kind],
-    },
+    "core:caused-by": deliveryRequestReference,
     "core:context": contextReference,
   },
   log: { enabled: false },
@@ -238,19 +212,7 @@ export const deliveryFailedInformationKind = defineInformationKind({
       })
       .strict(),
   ]),
-  references: {
-    "core:caused-by": {
-      required: true,
-      multiple: false,
-      targetKinds: [deliveryRequestedInformationKind.kind],
-    },
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [deliveryRequestedInformationKind.kind],
-    },
-    "core:context": contextReference,
-  },
+  references: deliveryResultReferences,
   log: {
     enabled: true,
     level: "warn",
@@ -556,6 +518,24 @@ export const modelTaskDispatchedInformationKind = defineInformationKind({
   log: { enabled: false },
 });
 
+function terminalLogFields(
+  status: string,
+  payload: z.infer<typeof modelTaskMetadataSchema> & { durationMs: number },
+) {
+  return {
+    event: "model.task.lifecycle",
+    status,
+    taskId: payload.taskId,
+    activationDefinitionId: payload.activation.definitionId,
+    activationInstanceId: payload.activation.instanceId,
+    tier: payload.selectionPolicy.tier,
+    providerId: payload.resolvedModel.providerId,
+    modelId: payload.resolvedModel.modelId,
+    outputMode: payload.outputMode,
+    durationMs: payload.durationMs,
+  };
+}
+
 export const modelTaskCompletedInformationKind = defineInformationKind({
   kind: "core.model.task.completed",
   displayName: "模型任务完成",
@@ -586,18 +566,7 @@ export const modelTaskCompletedInformationKind = defineInformationKind({
   log: {
     enabled: true,
     level: "info",
-    project: ({ payload }) => ({
-      event: "model.task.lifecycle",
-      status: "completed",
-      taskId: payload.taskId,
-      activationDefinitionId: payload.activation.definitionId,
-      activationInstanceId: payload.activation.instanceId,
-      tier: payload.selectionPolicy.tier,
-      providerId: payload.resolvedModel.providerId,
-      modelId: payload.resolvedModel.modelId,
-      outputMode: payload.outputMode,
-      durationMs: payload.durationMs,
-    }),
+    project: ({ payload }) => terminalLogFields("completed", payload),
   },
 });
 export const modelTaskFailedInformationKind = defineInformationKind({
@@ -622,16 +591,7 @@ export const modelTaskFailedInformationKind = defineInformationKind({
     enabled: true,
     level: "error",
     project: ({ payload }) => ({
-      event: "model.task.lifecycle",
-      status: "failed",
-      taskId: payload.taskId,
-      activationDefinitionId: payload.activation.definitionId,
-      activationInstanceId: payload.activation.instanceId,
-      tier: payload.selectionPolicy.tier,
-      providerId: payload.resolvedModel.providerId,
-      modelId: payload.resolvedModel.modelId,
-      outputMode: payload.outputMode,
-      durationMs: payload.durationMs,
+      ...terminalLogFields("failed", payload),
       errorKind: payload.error.kind,
       failureStage: payload.error.stage,
       ...(!("structuredOutputFailure" in payload.error)
@@ -674,18 +634,7 @@ export const modelTaskCancelledInformationKind = defineInformationKind({
   log: {
     enabled: true,
     level: "info",
-    project: ({ payload }) => ({
-      event: "model.task.lifecycle",
-      status: "cancelled",
-      taskId: payload.taskId,
-      activationDefinitionId: payload.activation.definitionId,
-      activationInstanceId: payload.activation.instanceId,
-      tier: payload.selectionPolicy.tier,
-      providerId: payload.resolvedModel.providerId,
-      modelId: payload.resolvedModel.modelId,
-      outputMode: payload.outputMode,
-      durationMs: payload.durationMs,
-    }),
+    project: ({ payload }) => terminalLogFields("cancelled", payload),
   },
 });
 

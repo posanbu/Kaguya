@@ -1,19 +1,10 @@
 /**
- * cancelOrigin 与 open/admission 共锁，持久取消未创建 run 的来源；admitModel 同时核对四项原点和冻结模型配置。
- * cancellationForwarded 与停止事实分开追加；转发失败保留 pending，避免任务终态掩盖未送达的取消。
- * 稳定 origin_key 仅由 activation/task/source 决定；旧记录按 requested 事实回填索引，模型 admission 校验冻结配置绑定。
- * 功能概述：在同一持久事务内裁决工具 run/step、预算、模型 dispatch 和 call→intent 身份。
- * open/freeze 固定不可变上下文，admitModel 在有效 claim 下扣一次步骤预算，calls 固定模型调用顺序。
- * bind 与 W3 register 共用 7149321 锁，stop 阻止后续 admission；结果事实保留实际 receipt，不重执行。
- * registerCalls 对新增与恢复的整批调用核对原生消息、参数、行动身份和结果证明，全部通过后才返回可推进记录。
- * auditCall 检查历史结果指针及回执投影；intents 仅返回属于本 run/call 的行动，避免异常指针取消其他行动。
- * Runtime 协调器调用本仓储；模型没有 SQL 或授权入口。所有状态均追加事实并保留原始依据。
+ * 在同一事务边界内协调原生工具循环的 run/step 生命周期、步骤预算、模型派发记录与 call -> action intent 绑定。
+ * 与行动登记共享 7149321 事务锁，确保停止/取消与重启恢复严格按当前 run 边界生效，不重放已提交结果也不误伤其他 run 的行动。
  */
 import { randomUUID } from "node:crypto";
 import {
-  freezeInformationAtom,
   nativeMemorySnapshotSchema,
-  informationAtomSchema,
   type NativeToolCall,
   type JsonObject,
   type z,
@@ -26,8 +17,12 @@ import {
 } from "@kaguya/sdk";
 import type { InformationClaim } from "@kaguya/engine";
 import { assertClaimInTransaction } from "./reliable-repository.js";
-import { appendInformationAtom } from "./information-repository.js";
-import { PostgresActionStore, actionDigest } from "./action-store.js";
+import { appendRegisteredFact } from "./information-repository.js";
+import {
+  PostgresActionStore,
+  actionDigest,
+  withActionLock,
+} from "./action-store.js";
 import type { SqlDatabase, SqlTransaction } from "./driver.js";
 
 export interface NativeToolRunRow {
@@ -84,11 +79,7 @@ export async function prepareNativeToolSchema(db: SqlDatabase) {
 export class PostgresNativeToolStore {
   constructor(private readonly db: SqlDatabase) {}
   private tx<T>(fn: (tx: SqlTransaction) => Promise<T>) {
-    return this.db.transaction(async (tx) => {
-      await tx.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-      await tx.query("SELECT pg_advisory_xact_lock(7149321)");
-      return fn(tx);
-    });
+    return withActionLock(this.db, fn);
   }
   private async fact(
     tx: SqlTransaction,
@@ -97,20 +88,17 @@ export class PostgresNativeToolStore {
     context: string,
     refs: string[],
   ) {
-    await tx.query(
-      "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-      [kind],
-    );
-    const atom = freezeInformationAtom(
-      informationAtomSchema.parse({
+    return appendRegisteredFact(
+      tx,
+      kind,
+      () => ({
         informationId: randomUUID(),
-        kind,
         source: "runtime:native-tools",
         occurredAt: new Date().toISOString(),
         payload,
         references:
           kind === "core.model.task.dispatched.v1"
-            ? [{ relation: "core:caused-by", informationId: refs[0] }]
+            ? [{ relation: "core:caused-by", informationId: refs[0]! }]
             : [
                 { relation: "core:context", informationId: context },
                 ...[...new Set(refs)].map((informationId) => ({
@@ -119,10 +107,6 @@ export class PostgresNativeToolStore {
                 })),
               ],
       }),
-    );
-    await appendInformationAtom(
-      tx,
-      atom,
       kind === "core.model.task.dispatched.v1"
         ? [{ relation: "core:caused-by", required: true, multiple: false }]
         : [
@@ -130,7 +114,6 @@ export class PostgresNativeToolStore {
             { relation: "core:uses-context", required: true, multiple: true },
           ],
     );
-    return atom;
   }
   private async row(tx: SqlTransaction, id: string) {
     const row = (
@@ -501,7 +484,6 @@ export class PostgresNativeToolStore {
       const step = (
         await tx.query<{
           dispatched_id: string | null;
-          request_id: string | null;
         }>(
           "SELECT dispatched_id,request_id FROM information_native_tool_steps WHERE run_id=$1 AND step_index=$2 FOR UPDATE",
           [runInformationId, index],
@@ -730,8 +712,6 @@ export class PostgresNativeToolStore {
             input: any;
             digest: string;
             state: string;
-            attempt_id: string;
-            started_id: string;
           }>(
             "SELECT input,digest,state,attempt_id,started_id FROM information_action_heads WHERE intent_id=$1",
             [call.intent_id],

@@ -1,7 +1,7 @@
 import type { SituationView } from "@kaguya/schema";
 
 type Frame = SituationView["frames"][number];
-export interface SituationStream {
+interface SituationStream {
   sceneId: string;
   headFrameId: string;
   updatedAt: string;

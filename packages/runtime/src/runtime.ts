@@ -1,32 +1,8 @@
 /**
- * 有序图片输出绑定真实 Heavy 完成链与宿主持久快照，读取资源后再做 W3 终检。
- * 入站媒体登记独立来源权限，Heavy 请求冻结三档输入，Light 只见元信息。
- * 恢复先查持久原点，再校验当前批准策略；native 关闭或路由消失时不回落到普通模型请求。
- * 音频读取在 transport 前核验，缺损标记未执行；投递不确定时不再发送。
- * 入站 expressions 仅透传给插件，Runtime 不推断表情含义或改变调度。
- * 授权消息正文由 composition 注入的渲染器提供；Runtime 只传冻结变量并维持权限检查。
- * Runtime 只接收 outboundAllowlist；目标授权与最终 transport 前终检使用它，入站权限属于 AdapterHost。
- * 为 Router 注入 conversation/route 窄能力，结构化候选由宿主冻结，自动跨会话投递继续经过最终授权检查。
- * close({ drain: true }) 用于热应用：停止调度与 claim 领取，允许已领取任务有界完成，
- * 然后 abort/清理旧宿主；外部注入的数据库保持打开，可供下一 Runtime 复用。
- * createRuntimeKindRegistry 冻结完整 Kind（包括兼容读取版本），供数据库预检与 Runtime 共享；moduleLifecycle 注入真实插件 fiber。
- * 功能概述：以 PostgreSQL information ledger 装配通用 Runtime，接受显式 Catalog、activations 和宿主 capabilities。
- * 主要职责：start 注册完整 kind 并预检模块，最后开放 ingress；submit 持久化 context/inbound 后返回接受凭据；
- * 最终发送前使用当前出站 GatewayAllowlist 校验目的地，拒绝时只记录安全失败码和目标类型。
- * 平台投递使用 durable subscription，终态唯一槽避免重放再次落账，已有终态时不重复调用 transport。
- * 代码库关系：依赖 Database、Core、ModuleHost 和平台适配契约；具体 Agent 列表与 LLM 模型绑定位于 apps composition root。
- * 输入输出与副作用：连接、迁移、账本写入和 transport I/O 均在生命周期内执行；close 拒绝新入口并停止可靠领取。
- * 数据库初始化错误脱敏；只关闭自行创建的连接。submit 的 deliveries 是当次实际收集快照，可靠链通常异步完成。
- * guiTasks 仅向管理 Server 提供独立任务入口；私有 WeakMap 复用同一个 NativeToolLoop，模块不能提交 GUI 任务或 native 内部字段。
- * nativeTools 可选注入宿主工具目录，经批准任务协调持久原生循环；独立 route 不替换 Heavy 全局模型。
- * Model Task 由 composeModelTaskCapabilities 注入批准的 ModelTaskClient；ApprovedModelTaskClient
- * 校验宿主 activation/tier 白名单，provider、resolver、Core 与 approval 数据均保存在私有字段，
- * 模块只通过 #76 的 context.use 获得通用能力。缺少批准或无效 capability 在任何 create 前拒绝。
- * 原始事件 Memory 常开；可选 Memory 开关只装配额外的入站文档、稀疏索引与召回能力。
- * Runtime 过滤旧检索策略，不创建稀疏、向量或认知工作者。
- * inspectModules 仅在 started 状态返回模块声明、版本、Kind、Prompt 和能力绑定的只读投影。
- * ModuleHost observation 在这里映射到 lifecycle/module 命名空间，持久 Atom 单独进入 information logger。
- * 启动注入数据库 observationCapability，Memory 热重载保留同一绑定；观察端口不改变平台投递和 Memory 发布的状态拥有者。
+ * Kaguya 通用运行时（`KaguyaRuntime`），将数据库账本、InformationCore、ModuleHost、出站白名单、
+ * 模型任务、原生工具/媒体与平台适配器组装为完整运行实例。
+ * `start()` 先校验 Kind 契约并启动模块再开放入站；`submit()` 持久化入站事实后由可靠订阅异步推进；
+ * `close({ drain })` 用于停机与热切换时的有界排空和逆序释放，不关闭外部注入的数据库连接。
  */
 import {
   nativeToolInformationKinds,
@@ -117,6 +93,7 @@ import {
   actionCapability,
   actionRunValidityCapability,
   type ActionProvider,
+  type ActionOutcome,
 } from "@kaguya/sdk";
 import { defineInformationSelector, observationCapability } from "@kaguya/sdk";
 import type {
@@ -268,9 +245,9 @@ export type KaguyaRuntimeOptions = KaguyaRuntimeBaseOptions &
 export function runtimeInformationKindNames(
   catalog: InformationModuleCatalog,
 ): readonly string[] {
-  createRegistry(catalog.definitions);
   return Object.freeze(
-    collectDefinitions(catalog.definitions)
+    createRuntimeKindRegistry(catalog)
+      .definitions()
       .map(({ kind }) => kind)
       .sort(),
   );
@@ -1347,14 +1324,12 @@ export class KaguyaRuntime implements InformationIngress {
           request.informationId,
           deliveryDeliveredInformationKind,
           {
-            occurredAt: this.#now().toISOString(),
-            source: "runtime:delivery",
-            payload: deliveryDeliveredInformationKind.payloadSchema.parse(
-              durableOutcome.result,
-            ),
-            references: deliveryResultReferences(
+            ...this.#deliveryResultEnvelope(
               request.informationId,
               context.informationId,
+            ),
+            payload: deliveryDeliveredInformationKind.payloadSchema.parse(
+              durableOutcome.result,
             ),
           },
         );
@@ -1409,8 +1384,10 @@ export class KaguyaRuntime implements InformationIngress {
         request.informationId,
         deliveryFailedInformationKind,
         {
-          occurredAt: this.#now().toISOString(),
-          source: "runtime:delivery",
+          ...this.#deliveryResultEnvelope(
+            request.informationId,
+            context.informationId,
+          ),
           payload: {
             ok: false,
             adapterId: request.payload.adapterId,
@@ -1425,10 +1402,6 @@ export class KaguyaRuntime implements InformationIngress {
               ? "destination-not-allowed"
               : "target-authorization-required",
           },
-          references: deliveryResultReferences(
-            request.informationId,
-            context.informationId,
-          ),
         },
       );
       return;
@@ -1483,6 +1456,16 @@ export class KaguyaRuntime implements InformationIngress {
       return;
     }
     const actionClaim = admission.claim;
+    const finish = (
+      outcome: Pick<ActionOutcome, "status" | "evidence" | "result">,
+    ) =>
+      actionStore.finish(
+        actionClaim,
+        action.intent.scope,
+        { ...outcome, artifacts: [], truncated: false },
+        false,
+        core.executionClaim,
+      );
     try {
       const attemptId = actionClaim.attemptId;
       const started = await core.registerOnce(
@@ -1545,24 +1528,16 @@ export class KaguyaRuntime implements InformationIngress {
           });
         }
       } catch {
-        await actionStore.finish(
-          actionClaim,
-          action.intent.scope,
-          {
-            status: "rejected",
-            evidence: "not-executed",
-            result: {
-              reason:
-                request.payload.message.kind === "content"
-                  ? "media-resource-invalid"
-                  : "audio-resource-invalid",
-            },
-            artifacts: [],
-            truncated: false,
+        await finish({
+          status: "rejected",
+          evidence: "not-executed",
+          result: {
+            reason:
+              request.payload.message.kind === "content"
+                ? "media-resource-invalid"
+                : "audio-resource-invalid",
           },
-          false,
-          core.executionClaim,
-        );
+        });
         await this.#registerDeliveryFailure(
           request,
           context.informationId,
@@ -1607,19 +1582,11 @@ export class KaguyaRuntime implements InformationIngress {
         ) ||
         !this.#messageTargets!.deliveryStillCurrent(request.informationId)
       ) {
-        await actionStore.finish(
-          actionClaim,
-          action.intent.scope,
-          {
-            status: "cancelled",
-            evidence: "not-executed",
-            result: { reason: "delivery-authority-changed" },
-            artifacts: [],
-            truncated: false,
-          },
-          false,
-          core.executionClaim,
-        );
+        await finish({
+          status: "cancelled",
+          evidence: "not-executed",
+          result: { reason: "delivery-authority-changed" },
+        });
         await this.#registerDeliveryFailure(
           request,
           context.informationId,
@@ -1639,19 +1606,11 @@ export class KaguyaRuntime implements InformationIngress {
           },
         );
       } catch (cause) {
-        await actionStore.finish(
-          actionClaim,
-          action.intent.scope,
-          {
-            status: "unknown",
-            evidence: "unconfirmed",
-            result: { reason: "transport-unconfirmed" },
-            artifacts: [],
-            truncated: false,
-          },
-          false,
-          core.executionClaim,
-        );
+        await finish({
+          status: "unknown",
+          evidence: "unconfirmed",
+          result: { reason: "transport-unconfirmed" },
+        });
         await this.#registerDeliveryFailure(
           request,
           context.informationId,
@@ -1665,29 +1624,21 @@ export class KaguyaRuntime implements InformationIngress {
         );
       }
 
-      await actionStore.finish(
-        actionClaim,
-        action.intent.scope,
-        {
-          status: receipt.ok
-            ? "succeeded"
-            : receipt.outcome === "rejected-before-effect"
-              ? "rejected"
-              : "unknown",
-          evidence: receipt.ok
-            ? "effect-verified"
-            : receipt.outcome === "rejected-before-effect"
-              ? "not-executed"
-              : "unconfirmed",
-          result: receipt.ok
-            ? safeDeliveredPayload(receipt)
-            : safeFailedDeliveryPayload(receipt),
-          artifacts: [],
-          truncated: false,
-        },
-        false,
-        core.executionClaim,
-      );
+      await finish({
+        status: receipt.ok
+          ? "succeeded"
+          : receipt.outcome === "rejected-before-effect"
+            ? "rejected"
+            : "unknown",
+        evidence: receipt.ok
+          ? "effect-verified"
+          : receipt.outcome === "rejected-before-effect"
+            ? "not-executed"
+            : "unconfirmed",
+        result: receipt.ok
+          ? safeDeliveredPayload(receipt)
+          : safeFailedDeliveryPayload(receipt),
+      });
       await actionStore.acknowledge(action.intentId, action.intent.scope);
       if (receipt.ok) {
         await core.commitTerminal(
@@ -1695,13 +1646,11 @@ export class KaguyaRuntime implements InformationIngress {
           request.informationId,
           deliveryDeliveredInformationKind,
           {
-            occurredAt: this.#now().toISOString(),
-            source: "runtime:delivery",
-            payload: safeDeliveredPayload(receipt),
-            references: deliveryResultReferences(
+            ...this.#deliveryResultEnvelope(
               request.informationId,
               context.informationId,
             ),
+            payload: safeDeliveredPayload(receipt),
           },
         );
       } else {
@@ -1710,13 +1659,11 @@ export class KaguyaRuntime implements InformationIngress {
           request.informationId,
           deliveryFailedInformationKind,
           {
-            occurredAt: this.#now().toISOString(),
-            source: "runtime:delivery",
-            payload: safeFailedDeliveryPayload(receipt),
-            references: deliveryResultReferences(
+            ...this.#deliveryResultEnvelope(
               request.informationId,
               context.informationId,
             ),
+            payload: safeFailedDeliveryPayload(receipt),
           },
         );
       }
@@ -1746,6 +1693,14 @@ export class KaguyaRuntime implements InformationIngress {
     };
   }
 
+  #deliveryResultEnvelope(requestId: InformationId, contextId: InformationId) {
+    return {
+      occurredAt: this.#now().toISOString(),
+      source: "runtime:delivery",
+      references: deliveryResultReferences(requestId, contextId),
+    };
+  }
+
   async #registerDeliveryFailure(
     request: DeliveryRequestedAtom,
     contextInformationId: InformationId,
@@ -1757,8 +1712,10 @@ export class KaguyaRuntime implements InformationIngress {
       request.informationId,
       deliveryFailedInformationKind,
       {
-        occurredAt: this.#now().toISOString(),
-        source: "runtime:delivery",
+        ...this.#deliveryResultEnvelope(
+          request.informationId,
+          contextInformationId,
+        ),
         payload: {
           ok: false,
           adapterId: request.payload.adapterId,
@@ -1767,10 +1724,6 @@ export class KaguyaRuntime implements InformationIngress {
           error,
           ...(outcome === "unknown" ? { outcome } : {}),
         },
-        references: deliveryResultReferences(
-          request.informationId,
-          contextInformationId,
-        ),
       },
     );
   }
@@ -1858,6 +1811,13 @@ function composeModelTaskCapabilities(
   native?: { db: KaguyaDatabase; actions: ActionExecutor },
 ): readonly ModuleCapabilityImplementation[] {
   const capabilities = [...supplied];
+  const modelActivations = options.activations.filter(
+    (activation) =>
+      activation.enabled !== false &&
+      options.catalog.definitions
+        .find((d) => d.manifest.definitionId === activation.definitionId)
+        ?.manifest.requires.some((c) => c.id === modelTaskCapability.id),
+  );
   if (options.modelTask) {
     const approvals = options.modelTask.approvals.filter(({ activation }) =>
       options.activations.some(
@@ -1867,15 +1827,8 @@ function composeModelTaskCapabilities(
           a.definitionId === activation.definitionId,
       ),
     );
-    for (const activation of options.activations) {
-      if (activation.enabled === false) continue;
-      const definition = options.catalog.definitions.find(
-        (d) => d.manifest.definitionId === activation.definitionId,
-      );
+    for (const activation of modelActivations) {
       if (
-        definition?.manifest.requires.some(
-          (c) => c.id === modelTaskCapability.id,
-        ) &&
         !approvals.some(
           (a) =>
             a.activation.instanceId === activation.instanceId &&
@@ -2002,19 +1955,11 @@ function composeModelTaskCapabilities(
     )
       throw new Error("Invalid host model task capability");
   }
-  for (const activation of options.activations) {
-    if (activation.enabled === false) continue;
-    const definition = options.catalog.definitions.find(
-      (d) => d.manifest.definitionId === activation.definitionId,
-    );
-    if (
-      definition?.manifest.requires.some(
-        (c) => c.id === modelTaskCapability.id,
-      ) &&
-      !capabilities.some((c) => c.capability.id === modelTaskCapability.id)
-    )
-      throw new Error("Missing host model task capability");
-  }
+  if (
+    modelActivations.length &&
+    !capabilities.some((c) => c.capability.id === modelTaskCapability.id)
+  )
+    throw new Error("Missing host model task capability");
   return capabilities;
 }
 
@@ -2052,6 +1997,14 @@ const deliveryTerminalSelector = defineInformationSelector({
       .map((atom) => atom.informationId),
 });
 
+const runtimeKinds = [
+  ...builtInInformationKinds,
+  ...modelTaskInformationKinds,
+  ...nativeToolInformationKinds,
+  actionDecisionInformationKind,
+  ...cadenceInformationKinds,
+];
+
 function createRegistry(
   moduleDefinitions: readonly InformationModuleDefinition[],
 ): InformationKindRegistry {
@@ -2061,13 +2014,7 @@ function createRegistry(
       (definition) => [definition.kind, definition],
     ),
   );
-  for (const definition of [
-    ...builtInInformationKinds,
-    ...modelTaskInformationKinds,
-    ...nativeToolInformationKinds,
-    actionDecisionInformationKind,
-    ...cadenceInformationKinds,
-  ]) {
+  for (const definition of runtimeKinds) {
     registered.set(definition.kind, definition);
     if (definition === consumerFailedInformationKind) continue;
     if (definition.kind.startsWith("core."))
@@ -2102,11 +2049,7 @@ function collectDefinitions(
 ): readonly InformationKindDefinition<string, any>[] {
   const definitions = new Map<string, InformationKindDefinition<string, any>>(
     [
-      ...builtInInformationKinds,
-      ...modelTaskInformationKinds,
-      ...nativeToolInformationKinds,
-      actionDecisionInformationKind,
-      ...cadenceInformationKinds,
+      ...runtimeKinds,
       ...oneShotInformationKinds,
       executionExhaustedInformationKind,
     ].map((definition) => [definition.kind, definition]),
@@ -2227,9 +2170,7 @@ function checkedLogProjection(value: JsonObject): JsonObject {
 
 function cloneDiagnosticObject(value: unknown): JsonObject | undefined {
   if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
+    !z.util.isObject(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   )
     return undefined;

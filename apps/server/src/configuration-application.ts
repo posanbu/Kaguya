@@ -22,11 +22,11 @@ export interface ConfigurationApplicationStatus {
   readonly appliedProfileId: string | null;
   readonly appliedRevision: string | null;
 }
-export interface ConfigurationApplyInput {
+interface ConfigurationApplyInput {
   readonly selectedProfileId: string;
   readonly revision: string;
 }
-export interface ConfigurationApplyResult {
+interface ConfigurationApplyResult {
   readonly status: "applied" | "restart_required" | "failed";
   readonly application: ConfigurationApplicationStatus;
   readonly restartFields?: readonly string[];

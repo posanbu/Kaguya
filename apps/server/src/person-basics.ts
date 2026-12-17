@@ -1,7 +1,7 @@
 /** 从人物绑定和身份事件投影只读基础资料，不按裸账号 ID 推断人物归属。 */
 import type { KaguyaDatabase } from "@kaguya/database";
 
-export interface PersonAccountRow {
+interface PersonAccountRow {
   platform: string;
   adapterId: string;
   accountId: string;
@@ -10,7 +10,7 @@ export interface PersonAccountRow {
   bindingInformationId: string;
 }
 
-export interface PersonGroupCardRow {
+interface PersonGroupCardRow {
   platform: string;
   groupId: string;
   card: string;

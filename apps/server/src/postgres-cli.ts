@@ -1,15 +1,6 @@
 /**
- * PostgreSQL 清单包含 Router 冻结失败闭合与重投恢复回归，使用隔离 schema 检查真实持久化。
- * 功能概述：暴露 postgres:start/status/check、默认开发启动和真实 PostgreSQL 测试入口。
- * 主要职责：解析稳定命令与可选端口，尝试数据库准备后启动 Server，测试入口仍要求数据库就绪，并转发
- * SIGINT/SIGTERM；测试 URL 只注入子进程，普通输出不打印连接串或凭据。
- * 代码库关系：根 package scripts 调用构建后的本文件；生命周期实现在
- * postgres-development.ts，生产 pnpm start 不经过这里。
- * 输入输出与副作用：可能启动 Docker 容器、补齐 selected Profile runtime 或创建子进程；
- * 不停止/删除容器和数据卷；开发准备失败提示启动 Docker Desktop 并运行 docker info 确认。
- * 使用独立临时 schema；验证清单包含 Memory 节点／边及媒体资源存储契约。
- * MCP、Inspection、行动、工具循环、Memory 历史和 Lifecycle 分页均进入真实 PostgreSQL 清单。
- * 真实 PostgreSQL 清单覆盖 observation-store 与 observation-runtime，验证跨事务冻结、确认和重连。
+ * 开发与测试用 PostgreSQL CLI 入口，承载 `postgres:start/status/check`、默认开发启动及真实 PostgreSQL 测试清单执行。
+ * 仅向子进程注入测试连接串且不打印凭据，退出时转发信号而不停止或删除托管容器与数据卷。
  */
 import { spawn } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
@@ -75,11 +66,12 @@ export async function runPostgresCli(
   const command = args[0];
   const port = parsePostgresPort(args.slice(1));
   const bootstrap = readServerBootstrapConfig(process.env);
+  const developmentOptions = {
+    configRoot: bootstrap.configRoot,
+    ...(port === undefined ? {} : { port }),
+  };
   if (command === "start") {
-    const result = await ensureDevelopmentPostgres({
-      configRoot: bootstrap.configRoot,
-      ...(port === undefined ? {} : { port }),
-    });
+    const result = await ensureDevelopmentPostgres(developmentOptions);
     process.stdout.write(`PostgreSQL ready (${result.mode})\n`);
     return 0;
   }
@@ -107,10 +99,7 @@ export async function runPostgresCli(
   }
   if (command === "dev") {
     try {
-      await ensureDevelopmentPostgres({
-        configRoot: bootstrap.configRoot,
-        ...(port === undefined ? {} : { port }),
-      });
+      await ensureDevelopmentPostgres(developmentOptions);
     } catch (error) {
       if (!(error instanceof PostgresDevelopmentError)) {
         writePreparationFailure(error);

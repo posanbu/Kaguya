@@ -127,6 +127,15 @@ export const cadenceDefinitionInformationKind = defineInformationKind({
     }),
   },
 });
+const cadenceTargetRule = {
+  required: true,
+  multiple: false,
+  targetKinds: [
+    cadenceDefinitionInformationKind.kind,
+    "scheduler.cadence.tick",
+  ],
+};
+
 export const cadenceDisabledInformationKind = defineInformationKind({
   kind: "scheduler.cadence.disabled",
   displayName: "周期节奏停用",
@@ -134,14 +143,7 @@ export const cadenceDisabledInformationKind = defineInformationKind({
     "周期定义或待触发节拍停用时记录原因；调度器据此停止旧节奏，诊断保留停用依据。",
   payloadSchema: cadenceDisabledPayloadSchema,
   references: {
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [
-        cadenceDefinitionInformationKind.kind,
-        "scheduler.cadence.tick",
-      ],
-    },
+    "core:status-of": cadenceTargetRule,
   },
   log: {
     enabled: true,
@@ -160,14 +162,7 @@ export const cadenceSupersededInformationKind = defineInformationKind({
     "周期定义或节拍被新版本取代时登记终态；用于隔离旧策略并追溯节奏变更。",
   payloadSchema: cadenceSupersededPayloadSchema,
   references: {
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [
-        cadenceDefinitionInformationKind.kind,
-        "scheduler.cadence.tick",
-      ],
-    },
+    "core:status-of": cadenceTargetRule,
   },
   log: {
     enabled: true,
@@ -185,22 +180,8 @@ export const cadenceTickInformationKind = defineInformationKind({
     "周期窗口到达时记录窗口索引、计划时间和错过次数；维护模块据此提交有界任务，避免逐个补跑所有错过窗口。",
   payloadSchema: cadenceTickPayloadSchema,
   references: {
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [
-        cadenceDefinitionInformationKind.kind,
-        "scheduler.cadence.tick",
-      ],
-    },
-    "core:caused-by": {
-      required: true,
-      multiple: false,
-      targetKinds: [
-        cadenceDefinitionInformationKind.kind,
-        "scheduler.cadence.tick",
-      ],
-    },
+    "core:status-of": cadenceTargetRule,
+    "core:caused-by": cadenceTargetRule,
   },
   log: {
     enabled: true,
@@ -237,19 +218,21 @@ export const reconciliationRequestedInformationKind = defineInformationKind({
     }),
   },
 });
+const reconciliationTerminalReferences = {
+  "core:status-of": {
+    required: true,
+    multiple: false,
+    targetKinds: [reconciliationRequestedInformationKind.kind],
+  },
+};
+
 export const reconciliationCompletedInformationKind = defineInformationKind({
   kind: "maintenance.projection.reconciliation.completed",
   displayName: "投影对账完成",
   description:
     "一次有界对账结束后汇总已处理、失败和待处理数量；维护诊断据此判断积压及局部失败。",
   payloadSchema: reconciliationCompletedPayloadSchema,
-  references: {
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [reconciliationRequestedInformationKind.kind],
-    },
-  },
+  references: reconciliationTerminalReferences,
   log: {
     enabled: true,
     level: "debug",
@@ -268,13 +251,7 @@ export const reconciliationFailedInformationKind = defineInformationKind({
   description:
     "对账批次失败时记录处理数量和安全错误；维护诊断据此定位失败批次并保留后续恢复依据。",
   payloadSchema: reconciliationFailedPayloadSchema,
-  references: {
-    "core:status-of": {
-      required: true,
-      multiple: false,
-      targetKinds: [reconciliationRequestedInformationKind.kind],
-    },
-  },
+  references: reconciliationTerminalReferences,
   log: {
     enabled: true,
     level: "error",
@@ -405,27 +382,7 @@ export function installProjectionReconciliationConsumers(
       try {
         result = await runner.projectPendingBatch(payload.batchSize);
       } catch {
-        await core.commitTerminal(
-          "maintenance.projection.reconciliation",
-          request.informationId,
-          reconciliationFailedInformationKind,
-          {
-            occurredAt: new Date().toISOString(),
-            source: "maintenance:projection-reconciliation",
-            payload: {
-              processed: 0,
-              failed: 1,
-              error: "log projection batch failed",
-            },
-            references: [
-              {
-                relation: "core:status-of",
-                informationId: request.informationId,
-              },
-            ],
-          },
-        );
-        return;
+        result = { processed: 0, failed: 1, pending: 0 };
       }
       if (result.failed > 0) {
         await core.commitTerminal(

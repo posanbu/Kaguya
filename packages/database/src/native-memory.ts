@@ -23,6 +23,7 @@ import {
   memoryPublicationSchema,
   nativeMemoryNodeSchema,
   nativeMemorySnapshotSchema,
+  memoryScope,
   memoryTerms,
   memoryFuzzyTerms,
   memoryEditDistance,
@@ -119,14 +120,97 @@ export async function prepareNativeMemorySchema(tx: SqlTransaction) {
     CREATE INDEX IF NOT EXISTS memory_native_search_terms ON memory_native_search USING gin(terms);
   `);
 }
+async function appendRetry(
+  tx: SqlTransaction,
+  source: "memory:manual" | "memory:recovery",
+  batchId: string,
+  scope: string,
+  context: string,
+) {
+  const informationId = randomUUID(),
+    kind = "memory.native.formation.retry.v1";
+  await tx.query(
+    "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
+    [kind],
+  );
+  await appendInformationAtom(
+    tx,
+    freezeInformationAtom(
+      informationAtomSchema.parse({
+        informationId,
+        kind,
+        occurredAt: new Date().toISOString(),
+        source,
+        payload: { batchId, scope },
+        references: [
+          {
+            relation: "core:context",
+            informationId: context,
+          },
+        ],
+      }),
+    ),
+    [{ relation: "core:context", required: true, multiple: false }],
+    { enqueueLogProjection: false },
+  );
+  return { informationId };
+}
+
+function sourceParticipants(
+  address: Record<string, any>,
+  speakerOwner: string | null,
+): MemorySource["participants"] {
+  return [
+    {
+      accountId: address.senderId,
+      ownerId: speakerOwner,
+      role: "speaker",
+      nickname: address.sender?.nickname ?? null,
+      card: address.sender?.card ?? null,
+    },
+    ...(address.mentions ?? [])
+      .filter((m: { kind: string }) => m.kind === "user")
+      .map((m: { id: string }) => ({
+        accountId: m.id,
+        ownerId: null,
+        role: "mentioned",
+        nickname: null,
+        card: null,
+      })),
+    ...(address.replyTo?.senderId
+      ? [
+          {
+            accountId: address.replyTo.senderId,
+            ownerId: null,
+            role: "replied-to" as const,
+            nickname: null,
+            card: null,
+          },
+        ]
+      : []),
+  ];
+}
+
 type Row = Record<string, unknown> & {
   id: string;
   metadata: unknown;
   content: string;
 };
+function decodeNode({ id, metadata, content }: Row) {
+  return nativeMemoryNodeSchema.parse({ id, metadata, content });
+}
 const parse = (rows: Row[]) =>
   rows.map((row) => nativeMemoryNodeSchema.parse(row));
 
+function personCandidate(summary: NativeMemoryNode, query: string) {
+  return {
+    ownerId: summary.metadata.ownerId,
+    summary,
+    match: summary.metadata.aliases.some((a) => query.includes(a))
+      ? ("alias" as const)
+      : ("fuzzy" as const),
+  };
+}
 const eligible = (alias = "n") => `${alias}.metadata->>'system'='native-v1'
   AND ${alias}.metadata->>'status'='active'
   AND (${alias}.metadata->>'occurredAt')::timestamptz <= $3::timestamptz
@@ -158,6 +242,17 @@ export class PostgresNativeMemoryStore
       formation,
     );
     return nodes.filter((n) => !invalid.has(n.id));
+  }
+  private async validCandidates<T>(
+    rows: T[],
+    node: (row: T) => NativeMemoryNode,
+  ) {
+    const invalid = await currentInvalidity(
+      this.db,
+      rows.map((row) => node(row).id),
+      false,
+    );
+    return rows.filter((row) => !invalid.has(node(row).id));
   }
   constructor(
     private readonly db: SqlDatabase,
@@ -323,33 +418,13 @@ export class PostgresNativeMemoryStore
         "UPDATE memory_native_batches SET retry_requested=true WHERE id=$1",
         [batchId],
       );
-      const informationId = randomUUID(),
-        kind = "memory.native.formation.retry.v1";
-      await tx.query(
-        "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-        [kind],
-      );
-      await appendInformationAtom(
+      return appendRetry(
         tx,
-        freezeInformationAtom(
-          informationAtomSchema.parse({
-            informationId,
-            kind,
-            occurredAt: new Date().toISOString(),
-            source: "memory:manual",
-            payload: { batchId, scope: batch.scope },
-            references: [
-              {
-                relation: "core:context",
-                informationId: context.target_information_id,
-              },
-            ],
-          }),
-        ),
-        [{ relation: "core:context", required: true, multiple: false }],
-        { enqueueLogProjection: false },
+        "memory:manual",
+        batchId,
+        batch.scope,
+        context.target_information_id,
       );
-      return { informationId };
     });
   }
   async people(input: MemoryPeopleInput): Promise<MemoryPersonBinding[]> {
@@ -406,7 +481,7 @@ export class PostgresNativeMemoryStore
         )
       ).rows[0];
       if (!evidence) return false;
-      let address: Record<string, any>;
+      let address: Parameters<typeof memoryScope>[0];
       const internal = evidence.kind === "agent.continuity.internal-source.v1";
       if (internal) {
         const p = evidence.payload;
@@ -472,12 +547,7 @@ export class PostgresNativeMemoryStore
           throw new NativeMemoryError("memory_invalid_source", 400);
       } else throw new NativeMemoryError("memory_invalid_source", 400);
       const d = address.destination;
-      const scope = JSON.stringify([
-        address.platform,
-        address.adapterId,
-        d.kind,
-        d.userId ?? d.groupId ?? d.conversationId ?? null,
-      ]);
+      const scope = memoryScope(address);
       if (!internal && scope !== source.scope)
         throw new NativeMemoryError("memory_invalid_source_scope", 400);
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,168))", [
@@ -685,13 +755,7 @@ export class PostgresNativeMemoryStore
             );
             continue;
           }
-          const d = address.destination,
-            scope = JSON.stringify([
-              address.platform,
-              address.adapterId,
-              d.kind,
-              d.userId ?? d.groupId ?? d.conversationId ?? null,
-            ]);
+          const scope = memoryScope(address);
           const bindings = inbound
             ? await this.people({
                 platform: address.platform,
@@ -713,35 +777,10 @@ export class PostgresNativeMemoryStore
             occurredAt: raw.occurred_at,
             collectedAt: new Date().toISOString(),
             participants: inbound
-              ? [
-                  {
-                    accountId: address.senderId,
-                    ownerId: bindings.length === 1 ? owner : null,
-                    role: "speaker",
-                    nickname: address.sender?.nickname ?? null,
-                    card: address.sender?.card ?? null,
-                  },
-                  ...(address.mentions ?? [])
-                    .filter((m: any) => m.kind === "user")
-                    .map((m: any) => ({
-                      accountId: m.id,
-                      ownerId: null,
-                      role: "mentioned",
-                      nickname: null,
-                      card: null,
-                    })),
-                  ...(address.replyTo?.senderId
-                    ? [
-                        {
-                          accountId: address.replyTo.senderId,
-                          ownerId: null,
-                          role: "replied-to" as const,
-                          nickname: null,
-                          card: null,
-                        },
-                      ]
-                    : []),
-                ]
+              ? sourceParticipants(
+                  address,
+                  bindings.length === 1 ? owner : null,
+                )
               : [],
             replyTo: address.replyTo
               ? {
@@ -796,28 +835,7 @@ export class PostgresNativeMemoryStore
     ).rows;
     for (const b of conflicts)
       await this.db.transaction(async (tx) => {
-        const kind = "memory.native.formation.retry.v1";
-        await tx.query(
-          "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-          [kind],
-        );
-        await appendInformationAtom(
-          tx,
-          freezeInformationAtom(
-            informationAtomSchema.parse({
-              informationId: randomUUID(),
-              kind,
-              occurredAt: new Date().toISOString(),
-              source: "memory:recovery",
-              payload: { batchId: b.id, scope: b.scope },
-              references: [
-                { relation: "core:context", informationId: b.context },
-              ],
-            }),
-          ),
-          [{ relation: "core:context", required: true, multiple: false }],
-          { enqueueLogProjection: false },
-        );
+        await appendRetry(tx, "memory:recovery", b.id, b.scope, b.context);
       });
     const completed = (
       await this.db.query<{
@@ -834,28 +852,7 @@ export class PostgresNativeMemoryStore
     ).rows;
     for (const b of completed)
       await this.db.transaction(async (tx) => {
-        const kind = "memory.native.formation.retry.v1";
-        await tx.query(
-          "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-          [kind],
-        );
-        await appendInformationAtom(
-          tx,
-          freezeInformationAtom(
-            informationAtomSchema.parse({
-              informationId: randomUUID(),
-              kind,
-              occurredAt: new Date().toISOString(),
-              source: "memory:recovery",
-              payload: { batchId: b.id, scope: b.scope },
-              references: [
-                { relation: "core:context", informationId: b.context },
-              ],
-            }),
-          ),
-          [{ relation: "core:context", required: true, multiple: false }],
-          { enqueueLogProjection: false },
-        );
+        await appendRetry(tx, "memory:recovery", b.id, b.scope, b.context);
       });
     const scopes = (
       await this.db.query<{ scope: string; id: string }>(
@@ -871,30 +868,12 @@ export class PostgresNativeMemoryStore
           )
         ).rows[0];
         if (!ctx) return;
-        const kind = "memory.native.formation.retry.v1";
-        await tx.query(
-          "INSERT INTO information_kinds(kind) VALUES($1) ON CONFLICT DO NOTHING",
-          [kind],
-        );
-        await appendInformationAtom(
+        await appendRetry(
           tx,
-          freezeInformationAtom(
-            informationAtomSchema.parse({
-              informationId: randomUUID(),
-              kind,
-              occurredAt: new Date().toISOString(),
-              source: "memory:recovery",
-              payload: { batchId: item.id, scope: item.scope },
-              references: [
-                {
-                  relation: "core:context",
-                  informationId: ctx.target_information_id,
-                },
-              ],
-            }),
-          ),
-          [{ relation: "core:context", required: true, multiple: false }],
-          { enqueueLogProjection: false },
+          "memory:recovery",
+          item.id,
+          item.scope,
+          ctx.target_information_id,
         );
       });
   }
@@ -995,37 +974,10 @@ export class PostgresNativeMemoryStore
         ...source,
         sourceType: inbound ? "inbound" : "delivered",
         participants: inbound
-          ? [
-              {
-                accountId: raw.senderId,
-                ownerId: source.ownerId.startsWith("person:")
-                  ? source.ownerId
-                  : null,
-                role: "speaker",
-                nickname: raw.sender?.nickname ?? null,
-                card: raw.sender?.card ?? null,
-              },
-              ...(raw.mentions ?? [])
-                .filter((m: { kind: string }) => m.kind === "user")
-                .map((m: { id: string }) => ({
-                  accountId: m.id,
-                  ownerId: null,
-                  role: "mentioned",
-                  nickname: null,
-                  card: null,
-                })),
-              ...(replyTo?.senderId
-                ? [
-                    {
-                      accountId: replyTo.senderId,
-                      ownerId: null,
-                      role: "replied-to",
-                      nickname: null,
-                      card: null,
-                    },
-                  ]
-                : []),
-            ]
+          ? sourceParticipants(
+              raw,
+              source.ownerId.startsWith("person:") ? source.ownerId : null,
+            )
           : [],
         replyTo,
       });
@@ -1719,13 +1671,9 @@ export class PostgresNativeMemoryStore
       ORDER BY cardinality(ARRAY(SELECT unnest(s.terms) INTERSECT SELECT unnest($4::text[]))) DESC,n.id LIMIT 5`,
       [...params(input), memoryFuzzyTerms(input.query)],
     );
-    return parse(rows.rows).map((summary) => ({
-      ownerId: summary.metadata.ownerId,
-      summary,
-      match: summary.metadata.aliases.some((a) => input.query.includes(a))
-        ? ("alias" as const)
-        : ("fuzzy" as const),
-    }));
+    return parse(rows.rows).map((summary) =>
+      personCandidate(summary, input.query),
+    );
   }
   async personCandidates(input: MemoryReadContext) {
     if (!this.snapshot)
@@ -1736,12 +1684,7 @@ export class PostgresNativeMemoryStore
       ];
     if (await this.isCurrent(input)) {
       const result = await this.currentPersonCandidates(input);
-      const valid = new Set(
-        (await this.validCurrent(result.map((r) => r.summary))).map(
-          (n) => n.id,
-        ),
-      );
-      return result.filter((r) => valid.has(r.summary.id));
+      return this.validCandidates(result, (r) => r.summary);
     }
 
     if (!input.query.trim()) return [];
@@ -1771,13 +1714,7 @@ export class PostgresNativeMemoryStore
       )
       .sort((a, b) => a.id.localeCompare(b.id))
       .slice(0, 5)
-      .map((summary) => ({
-        ownerId: summary.metadata.ownerId,
-        summary,
-        match: summary.metadata.aliases.some((a) => input.query.includes(a))
-          ? ("alias" as const)
-          : ("fuzzy" as const),
-      }));
+      .map((summary) => personCandidate(summary, input.query));
   }
   private async currentReadFixed(
     input: MemoryReadContext,
@@ -1863,11 +1800,7 @@ export class PostgresNativeMemoryStore
     const fuzzy = rows.rows
       .filter((r) => r.channel === "fuzzy")
       .map((r) => {
-        const n = nativeMemoryNodeSchema.parse({
-          id: r.id,
-          metadata: r.metadata,
-          content: r.content,
-        });
+        const n = decodeNode(r);
         const words = memoryTerms([...n.metadata.aliases, n.content].join(" "));
         const distance = Math.min(
           3,
@@ -1885,11 +1818,7 @@ export class PostgresNativeMemoryStore
       r.rank = i + 1;
     });
     return rows.rows.map((r) => ({
-      node: nativeMemoryNodeSchema.parse({
-        id: r.id,
-        metadata: r.metadata,
-        content: r.content,
-      }),
+      node: decodeNode(r),
       channel: r.channel,
       rank: Number(r.rank),
     }));
@@ -1901,10 +1830,7 @@ export class PostgresNativeMemoryStore
       ];
     if (await this.isCurrent(input)) {
       const result = await this.currentCandidates(input);
-      const valid = new Set(
-        (await this.validCurrent(result.map((r) => r.node))).map((n) => n.id),
-      );
-      return result.filter((r) => valid.has(r.node.id));
+      return this.validCandidates(result, (r) => r.node);
     }
 
     const nodes = scopedNodes(await this.view(input), input).sort((a, b) =>
@@ -1983,17 +1909,7 @@ export class PostgresNativeMemoryStore
       );
       frontier = [];
       const valid = new Set(
-        (
-          await this.validCurrent(
-            parse(
-              rows.rows.map(({ id, metadata, content }) => ({
-                id,
-                metadata,
-                content,
-              })),
-            ),
-          )
-        ).map((n) => n.id),
+        (await this.validCurrent(rows.rows.map(decodeNode))).map((n) => n.id),
       );
       for (const r of rows.rows) {
         if (!valid.has(r.id)) continue;
@@ -2002,11 +1918,7 @@ export class PostgresNativeMemoryStore
         paths.set(r.id, path);
         frontier.push(r.id);
         result.push({
-          node: nativeMemoryNodeSchema.parse({
-            id: r.id,
-            metadata: r.metadata,
-            content: r.content,
-          }),
+          node: decodeNode(r),
           channel: "link",
           rank: result.length + 1,
           path,
@@ -2026,10 +1938,7 @@ export class PostgresNativeMemoryStore
       ];
     if (await this.isCurrent(input)) {
       const result = await this.currentExpand(input, ids);
-      const valid = new Set(
-        (await this.validCurrent(result.map((r) => r.node))).map((n) => n.id),
-      );
-      return result.filter((r) => valid.has(r.node.id));
+      return this.validCandidates(result, (r) => r.node);
     }
 
     const view = await this.view(input),

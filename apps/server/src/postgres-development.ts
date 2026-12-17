@@ -27,8 +27,8 @@ import { createMessageCatalog } from "@kaguya/composition";
 export const MANAGED_POSTGRES_IMAGE = "postgres:17-alpine";
 export const MANAGED_POSTGRES_CONTAINER = "kaguya-postgres-17";
 export const MANAGED_POSTGRES_VOLUME = "kaguya-postgres-17-data";
-export const MANAGED_POSTGRES_LABEL = "dev.kaguya.postgres=17";
-export const DEFAULT_MANAGED_POSTGRES_PORT = 5432;
+const MANAGED_POSTGRES_LABEL = "dev.kaguya.postgres=17";
+const DEFAULT_MANAGED_POSTGRES_PORT = 5432;
 
 const managedUser = "kaguya";
 const managedPassword = "kaguya-local-dev";
@@ -38,7 +38,7 @@ const defaultWebDistPath = fileURLToPath(
   new URL("../../web/dist", import.meta.url),
 );
 
-export interface CommandResult {
+interface CommandResult {
   readonly exitCode: number;
   readonly stdout: string;
 }
@@ -48,7 +48,7 @@ export type CommandRunner = (
   args: readonly string[],
 ) => Promise<CommandResult>;
 
-export interface ManagedPostgresStatus {
+interface ManagedPostgresStatus {
   readonly exists: boolean;
   readonly state: "external" | "missing" | "created" | "running" | "stopped";
   readonly healthy: boolean;
@@ -56,7 +56,7 @@ export interface ManagedPostgresStatus {
   readonly postgresMajor?: number;
 }
 
-export interface PostgresDevelopmentDependencies {
+interface PostgresDevelopmentDependencies {
   readonly runCommand?: CommandRunner;
   readonly wait?: (milliseconds: number) => Promise<void>;
   readonly checkDatabase?: (
@@ -301,7 +301,7 @@ export function managedConnectionUrl(port: number): string {
   return `postgresql://${managedUser}:${managedPassword}@127.0.0.1:${validatedPort(port)}/${managedDatabase}`;
 }
 
-export function defaultDevelopmentRuntime(databaseUrl: string): RuntimeConfig {
+function defaultDevelopmentRuntime(databaseUrl: string): RuntimeConfig {
   return runtimeConfigSchema.parse({
     host: "127.0.0.1",
     port: 3000,

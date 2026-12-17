@@ -9,36 +9,19 @@ import {
   ModuleSettingsError,
   type ModuleSettingsManagement,
 } from "./module-settings-management.js";
+import { managementResponse } from "./management-response.js";
+
 export function registerModuleSettingsRoutes(
   app: FastifyInstance,
   auth: onRequestHookHandler,
   management?: ModuleSettingsManagement,
 ) {
-  const handle = async (
-    operation: () => Promise<unknown>,
-    reply: import("fastify").FastifyReply,
-  ) => {
-    reply.header("Cache-Control", "no-store");
-    try {
-      if (!management)
-        throw new ModuleSettingsError(503, "module_management_unavailable");
-      return { data: await operation() };
-    } catch (error) {
-      const safe =
-        error instanceof ModuleSettingsError
-          ? error
-          : new ModuleSettingsError(503, "module_configuration_unavailable");
-      return reply
-        .code(safe.status)
-        .send({
-          error: {
-            code: safe.code,
-            message: "模块配置操作未完成，请检查字段或重新读取配置。",
-            fields: safe.fields,
-          },
-        });
-    }
-  };
+  const handle = managementResponse(management, ModuleSettingsError, {
+    unavailable: "module_management_unavailable",
+    failed: "module_configuration_unavailable",
+    message: "模块配置操作未完成，请检查字段或重新读取配置。",
+    fields: (error) => error.fields,
+  });
   app.get<{ Params: { definitionId: string } }>(
     "/api/v1/modules/:definitionId/settings",
     { onRequest: auth },

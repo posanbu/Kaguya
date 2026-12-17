@@ -152,18 +152,6 @@ function configurationErrorIssues(
   ];
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0
-    ? value.trim()
-    : undefined;
-}
-
-function numberValue(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
 function formatPath(path: readonly (string | number)[]): string {
   return path.length === 0 ? "runtime" : path.join(".");
 }

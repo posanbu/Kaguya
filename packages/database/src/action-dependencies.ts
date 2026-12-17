@@ -22,6 +22,8 @@ import {
 } from "./native-memory-history.js";
 import {
   persistedSourceProofOwners,
+  referencedProofOwners,
+  snapshotNodes,
   sourceProofOwners,
 } from "./native-memory-proof.js";
 import { loadActionProofContext } from "./action-proof-context.js";
@@ -93,11 +95,7 @@ export async function checkActionDependencies(
   if (input.memoryRevisions.length) {
     for (const { snapshot, boundary } of proof.snapshotEntries) {
       const upper = snapshot.cutoff?.publicationPosition;
-      const refs = [
-        ...snapshot.fixed,
-        ...snapshot.recalled.map((r) => r.node),
-        ...(snapshot.personCandidates ?? []).map((p) => p.summary),
-      ];
+      const refs = snapshotNodes(snapshot);
       if (!refs.length) continue;
       const position = (
         await tx.query<{ position: string }>(
@@ -138,12 +136,7 @@ export async function checkActionDependencies(
           reject(n.id, "memory-scope-denied");
         owners.add(n.metadata.ownerId);
         n.metadata.sourceIds.forEach((id) => sources.add(id));
-        for (const p of [
-          ...(n.metadata.proofOwners ?? []),
-          ...(n.metadata.experience?.proofOwners ?? []),
-        ])
-          if (p.sourceIds.some((id) => n.metadata.sourceIds.includes(id)))
-            owners.add(p.ownerId);
+        for (const owner of referencedProofOwners(n)) owners.add(owner);
       }
       const persisted = await persistedSourceProofOwners(
         tx,

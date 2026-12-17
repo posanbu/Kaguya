@@ -32,6 +32,17 @@ export interface InformationLedgerContractOptions {
 
 const TEST_TIMEOUT = 15_000;
 
+async function expectRolledBack(database: KaguyaDatabase, id: string) {
+  expect(await database.information.get(id)).toBeUndefined();
+  expect(
+    (
+      await database.sql.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM information_log_outbox",
+      )
+    ).rows[0]?.count,
+  ).toBe("0");
+}
+
 const contextKind = defineInformationKind({
   kind: "core.runtime.context",
   displayName: "Core Runtime Context",
@@ -669,16 +680,7 @@ export function defineInformationLedgerContract(
           ]),
         ).rejects.toBeInstanceOf(InvalidInformationReferenceError);
 
-        expect(
-          await database.information.get(wrongTarget.informationId),
-        ).toBeUndefined();
-        expect(
-          (
-            await database.sql.query<{ count: string }>(
-              "SELECT COUNT(*)::text AS count FROM information_log_outbox",
-            )
-          ).rows[0]?.count,
-        ).toBe("0");
+        await expectRolledBack(database, wrongTarget.informationId);
       },
       TEST_TIMEOUT,
     );
@@ -725,16 +727,7 @@ export function defineInformationLedgerContract(
         ).rejects.toMatchObject({
           reason: "undeclared",
         });
-        expect(
-          await database.information.get(atom.informationId),
-        ).toBeUndefined();
-        expect(
-          (
-            await database.sql.query<{ count: string }>(
-              "SELECT COUNT(*)::text AS count FROM information_log_outbox",
-            )
-          ).rows[0]?.count,
-        ).toBe("0");
+        await expectRolledBack(database, atom.informationId);
       },
       TEST_TIMEOUT,
     );
@@ -778,16 +771,7 @@ export function defineInformationLedgerContract(
         ).rejects.toMatchObject({
           reason: "multiple",
         });
-        expect(
-          await database.information.get(atom.informationId),
-        ).toBeUndefined();
-        expect(
-          (
-            await database.sql.query<{ count: string }>(
-              "SELECT COUNT(*)::text AS count FROM information_log_outbox",
-            )
-          ).rows[0]?.count,
-        ).toBe("0");
+        await expectRolledBack(database, atom.informationId);
       },
       TEST_TIMEOUT,
     );
@@ -820,16 +804,7 @@ export function defineInformationLedgerContract(
         ).rejects.toMatchObject({
           reason: "required",
         });
-        expect(
-          await database.information.get(atom.informationId),
-        ).toBeUndefined();
-        expect(
-          (
-            await database.sql.query<{ count: string }>(
-              "SELECT COUNT(*)::text AS count FROM information_log_outbox",
-            )
-          ).rows[0]?.count,
-        ).toBe("0");
+        await expectRolledBack(database, atom.informationId);
       },
       TEST_TIMEOUT,
     );
@@ -1003,16 +978,7 @@ export function defineInformationLedgerContract(
         await expect(
           database.information.append(atom, [], { enqueueLogProjection: true }),
         ).rejects.toBeInstanceOf(InformationStoreError);
-        expect(
-          await database.information.get(atom.informationId),
-        ).toBeUndefined();
-        expect(
-          (
-            await database.sql.query<{ count: string }>(
-              "SELECT COUNT(*)::text AS count FROM information_log_outbox",
-            )
-          ).rows[0]?.count,
-        ).toBe("0");
+        await expectRolledBack(database, atom.informationId);
       },
       TEST_TIMEOUT,
     );

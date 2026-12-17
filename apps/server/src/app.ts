@@ -1,60 +1,7 @@
 /**
- * Memory 图管理由独立路由复用 management 认证，动态读取当前数据库，读写错误不回显正文。
- * Profile GET 返回该编辑对象的 readiness；校验错误通过白名单路径投影为安全 fieldErrors。
- * 模块模板管理路由共用 management 认证，仅返回未渲染源码与安全校验代码。
- * 模块 settings 路由由独立注册器接入，共用 management 认证并只返回安全字段。
- * Profile GET/PUT 的严格 DTO 必须包含 inboundAllowlist 与 outboundAllowlist；旧字段不接受。
- * 功能概述：本文件组装 Kaguya 服务端的 Fastify HTTP 应用，承载匿名健康检查、
- * OpenAPI 文档、带 readiness 的全局 Profile Registry 管理接口，以及
- * 窄 Web/Core 消息入口；它是“selected Profile 唯一生效”服务端约束的 HTTP 落点。
- * 主要职责：`createHttpApplication` 统一注册 CORS、限流、OpenAPI 与错误处理，
- * 再根据 `webGateway` 与配置管理门面是否存在决定消息入口和管理路由的可用状态；
- * Profile 列表返回无 secret 的 readiness 元数据；Profile 的创建、读取、
- * 完整替换、显式选择与删除分别由 `/api/v1/profiles*` 路由承载，并统一通过
- * `requireManagementToken` 在任何路径/正文校验前拒绝未授权请求。
- * 代码库关系：本模块消费配置管理层的 `ConfigurationManagement` 门面与
- * `@kaguya/config` 暴露的 schema 边界、错误码和 Profile 类型；`server.ts`
- * 会把唯一管理实例传入这里，WebUI 与外部管理客户端都通过这些路由驱动 selected
- * Profile，而不是直接访问底层 config manager；模型 generation 的 JSON Schema 与 Zod
- * 同步接受 1–300000 ms 的 timeoutMs，防止请求校验拒绝或响应序列化丢失超时。
- * 输入输出与副作用：运行时会创建 Fastify 实例并注册中间件；Profile 路由在管理认证
- * 通过后可能写入配置目录并返回显式安全投影的 Profile 正文；消息路由仅在 `webGateway`
- * 就绪时非阻塞转发正规化内容，日志不制造 trace ID，否则返回明确的
- * 503 runtime/core-unavailable 错误。Inspection GET 路由复用 management Token，
- * 由 inspection.ts 提供有界查询、统一秘密脱敏及 Runtime 未就绪时的 503。
- * message-targets 路由复用 management 认证并通过动态 Runtime 门面执行目标/正文确认。
- * configuration/status 与 apply 复用管理认证，返回不含秘密的版本及应用结果；冲突返回 409。
- * NapCat PUT 接受独立采集开关/群/队列预算，旧客户端省略这些字段时保留当前设置；保存后按既有重启流程生效。
- * Web 私聊 POST 携带会话标识，GET 通过双登记水位恢复已入站/已送达历史；两者均先鉴权。
- */
-/**
- * Memory 图管理由独立路由复用 management 认证，动态读取当前数据库，读写错误不回显正文。
- * Profile GET 返回该编辑对象的 readiness；校验错误通过白名单路径投影为安全 fieldErrors。
- * 模块模板管理路由共用 management 认证，仅返回未渲染源码与安全校验代码。
- * 模块 settings 路由由独立注册器接入，共用 management 认证并只返回安全字段。
- * Profile GET/PUT 的严格 DTO 必须包含 inboundAllowlist 与 outboundAllowlist；旧字段不接受。
- * 功能概述：本文件组装 Kaguya 服务端的 Fastify HTTP 应用，承载匿名健康检查、
- * OpenAPI 文档、带 readiness 的全局 Profile Registry 管理接口，以及
- * 窄 Web/Core 消息入口；它是“selected Profile 唯一生效”服务端约束的 HTTP 落点。
- * 主要职责：`createHttpApplication` 统一注册 CORS、限流、OpenAPI 与错误处理，
- * 再根据 `webGateway` 与配置管理门面是否存在决定消息入口和管理路由的可用状态；
- * Profile 列表返回无 secret 的 readiness 元数据；Profile 的创建、读取、
- * 完整替换、显式选择与删除分别由 `/api/v1/profiles*` 路由承载，并统一通过
- * `requireManagementToken` 在任何路径/正文校验前拒绝未授权请求。
- * 代码库关系：本模块消费配置管理层的 `ConfigurationManagement` 门面与
- * `@kaguya/config` 暴露的 schema 边界、错误码和 Profile 类型；`server.ts`
- * 会把唯一管理实例传入这里，WebUI 与外部管理客户端都通过这些路由驱动 selected
- * Profile，而不是直接访问底层 config manager；模型 generation 的 JSON Schema 与 Zod
- * 同步接受 1–300000 ms 的 timeoutMs，防止请求校验拒绝或响应序列化丢失超时。
- * 输入输出与副作用：运行时会创建 Fastify 实例并注册中间件；Profile 路由在管理认证
- * 通过后可能写入配置目录并返回显式安全投影的 Profile 正文；消息路由仅在 `webGateway`
- * 就绪时非阻塞转发正规化内容，日志不制造 trace ID，否则返回明确的
- * 503 runtime/core-unavailable 错误。Inspection GET 路由复用 management Token，
- * 由 inspection.ts 提供有界查询、统一秘密脱敏及 Runtime 未就绪时的 503。
- * message-targets 路由复用 management 认证并通过动态 Runtime 门面执行目标/正文确认。
- * configuration/status 与 apply 复用管理认证，返回不含秘密的版本及应用结果；冲突返回 409。
- * NapCat PUT 接受独立采集开关/群/队列预算，旧客户端省略这些字段时保留当前设置；保存后按既有重启流程生效。
- * Web 私聊 POST 携带会话标识，GET 通过双登记水位恢复已入站/已送达历史；两者均先鉴权。
+ * Kaguya 服务端 Fastify HTTP 应用装配入口（`createHttpApplication`），统一挂载健康检查、OpenAPI、
+ * Profile 与配置管理、Web 私聊入站/历史、只读检视及各领域管理路由。
+ * 所有受保护端点在 `onRequest` 阶段通过常量时间 Bearer 令牌鉴权，写入受严格 AJV/Zod Schema 约束且不泄漏凭据。
  */
 import { profileFieldErrors } from "./profile-field-errors.js";
 import { registerModuleTemplateRoutes } from "./module-template-routes.js";
@@ -80,7 +27,7 @@ import {
   type ConfigurationApplicationService,
 } from "./configuration-application.js";
 
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
@@ -118,10 +65,18 @@ import type { ServerConfig } from "./config.js";
 import type { ConfigurationManagement } from "./configuration-management.js";
 import {
   createGatewayAuthenticator,
+  matchBearerToken,
+  safeEqual,
   type GatewayAuthenticator,
   type GatewayScope,
 } from "./gateway-auth.js";
-import { defaultNapCatSettings, toNapCatStatus } from "./napcat-config.js";
+import {
+  defaultNapCatSettings,
+  NAPCAT_RECONNECT_MIN_MS,
+  NAPCAT_RECONNECT_MAX_MS,
+  toNapCatStatus,
+  type NapCatSettings,
+} from "./napcat-config.js";
 import type { WebMessageGateway } from "./web-gateway.js";
 
 import { AdapterIngressUnavailableError } from "@kaguya/platform-adapters";
@@ -147,11 +102,45 @@ const messageRequestSchema = z
   })
   .strict();
 
-const messageBodyJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["text"],
-  properties: {
+function closedObjectSchema<const Properties extends Record<string, unknown>>(
+  properties: Properties,
+  required?: readonly (keyof Properties)[],
+) {
+  return {
+    type: "object",
+    additionalProperties: false,
+    ...(required === undefined ? {} : { required }),
+    properties,
+  } as const;
+}
+
+function dataResponseSchema<const Schema>(data: Schema) {
+  return closedObjectSchema({ data }, ["data"]);
+}
+
+function errorResponses(...statuses: number[]) {
+  return Object.fromEntries(
+    statuses.map((status) => [status, errorResponseJsonSchema]),
+  );
+}
+
+const revisionJsonSchema = {
+  type: "string",
+  pattern: "^[a-f0-9]{64}$",
+} as const;
+
+const stringJsonSchema = { type: "string" } as const;
+const nonEmptyStringJsonSchema = { type: "string", minLength: 1 } as const;
+const allowlistJsonSchema = { type: "array", items: stringJsonSchema } as const;
+const profileNameJsonSchema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 100,
+} as const;
+const profileNameSchema = z.string().trim().min(1).max(100);
+
+const messageBodyJsonSchema = closedObjectSchema(
+  {
     conversationId: { type: "string", format: "uuid" },
     text: {
       type: "string",
@@ -159,11 +148,12 @@ const messageBodyJsonSchema = {
       maxLength: MAX_MESSAGE_TEXT_LENGTH,
     },
   },
-} as const;
+  ["text"],
+);
 
 const createProfileRequestSchema = z
   .object({
-    name: z.string().trim().min(1).max(100),
+    name: profileNameSchema,
   })
   .strict();
 
@@ -175,7 +165,7 @@ const selectionRequestSchema = z
 
 const replaceProfileRequestSchema = z
   .object({
-    name: z.string().trim().min(1).max(100),
+    name: profileNameSchema,
     inboundAllowlist: z.array(z.string()),
     outboundAllowlist: z.array(z.string()),
     identity: agentIdentitySchema,
@@ -184,14 +174,20 @@ const replaceProfileRequestSchema = z
   })
   .strict();
 
+const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+
 const napCatSettingsRequestSchema = z
   .object({
-    revision: z.string().regex(/^[a-f0-9]{64}$/u),
+    revision: revisionSchema,
     enabled: z.boolean(),
     wsUrl: z.string().trim().optional(),
     accessToken: z.string().optional(),
     selfId: z.string().trim().optional(),
-    reconnectMs: z.number().int().min(100).max(3_600_000),
+    reconnectMs: z
+      .number()
+      .int()
+      .min(NAPCAT_RECONNECT_MIN_MS)
+      .max(NAPCAT_RECONNECT_MAX_MS),
     captureEnabled: z.boolean().optional(),
     captureGroups: z
       .array(z.string().regex(/^[1-9][0-9]*$/u))
@@ -208,239 +204,176 @@ const modelDiscoveryRequestSchema = z
   })
   .strict();
 
-const createProfileRequestJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["name"],
-  properties: {
-    name: { type: "string", minLength: 1, maxLength: 100 },
+const createProfileRequestJsonSchema = closedObjectSchema(
+  {
+    name: profileNameJsonSchema,
   },
-} as const;
+  ["name"],
+);
 
-const modelDiscoveryRequestJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["baseUrl", "apiKey"],
-  properties: {
+const modelDiscoveryRequestJsonSchema = closedObjectSchema(
+  {
     baseUrl: { type: "string", format: "uri" },
-    apiKey: { type: "string", minLength: 1 },
+    apiKey: nonEmptyStringJsonSchema,
   },
-} as const;
+  ["baseUrl", "apiKey"],
+);
 
-const modelDiscoveryResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["data"],
-  properties: {
-    data: {
-      type: "object",
-      additionalProperties: false,
-      required: ["models"],
-      properties: {
-        models: {
-          type: "array",
-          items: { type: "string", minLength: 1 },
-          maxItems: 10_000,
-        },
+const modelDiscoveryResponseJsonSchema = dataResponseSchema(
+  closedObjectSchema(
+    {
+      models: {
+        type: "array",
+        items: nonEmptyStringJsonSchema,
+        maxItems: 10_000,
       },
     },
-  },
-} as const;
+    ["models"],
+  ),
+);
 
 const profileIdJsonSchema = {
   anyOf: [{ const: "default" }, { type: "string", format: "uuid" }],
 } as const;
 
-const profileMetadataJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["id", "name", "createdAt", "updatedAt"],
-  properties: {
+const profileMetadataJsonSchema = closedObjectSchema(
+  {
     id: profileIdJsonSchema,
-    name: { type: "string", minLength: 1 },
+    name: nonEmptyStringJsonSchema,
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
   },
-} as const;
+  ["id", "name", "createdAt", "updatedAt"],
+);
 
-const configurationIssueJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["id", "path", "message"],
-  properties: {
-    id: { type: "string", minLength: 1 },
-    path: { type: "string" },
-    message: { type: "string", minLength: 1 },
+const configurationIssueJsonSchema = closedObjectSchema(
+  {
+    id: nonEmptyStringJsonSchema,
+    path: stringJsonSchema,
+    message: nonEmptyStringJsonSchema,
   },
-} as const;
+  ["id", "path", "message"],
+);
 
-const modelTierTargetJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["providerId", "modelId"],
-  properties: {
-    providerId: { type: "string", minLength: 1 },
-    modelId: { type: "string", minLength: 1 },
-    generation: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        timeoutMs: { type: "integer", minimum: 1, maximum: 300_000 },
-        reasoning: {
-          type: "string",
-          enum: [
-            "provider-default",
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-          ],
-        },
+const modelTierTargetJsonSchema = closedObjectSchema(
+  {
+    providerId: nonEmptyStringJsonSchema,
+    modelId: nonEmptyStringJsonSchema,
+    generation: closedObjectSchema({
+      timeoutMs: { type: "integer", minimum: 1, maximum: 300_000 },
+      reasoning: {
+        type: "string",
+        enum: [
+          "provider-default",
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+        ],
       },
-    },
+    }),
     recommendedDurationMs: {
       type: "integer",
       minimum: 1,
       maximum: 300_000,
     },
   },
-} as const;
+  ["providerId", "modelId"],
+);
 
-const aiProviderConfigJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["id", "type", "enabled", "models", "settings"],
-  properties: {
-    id: { type: "string", minLength: 1 },
-    type: { type: "string", minLength: 1 },
+const aiProviderConfigJsonSchema = closedObjectSchema(
+  {
+    id: nonEmptyStringJsonSchema,
+    type: nonEmptyStringJsonSchema,
     enabled: { type: "boolean" },
     baseUrl: { type: "string", format: "uri" },
-    apiKey: { type: "string" },
+    apiKey: stringJsonSchema,
     models: {
       type: "array",
-      items: { type: "string", minLength: 1 },
+      items: nonEmptyStringJsonSchema,
     },
     settings: { type: "object", additionalProperties: true },
   },
-} as const;
+  ["id", "type", "enabled", "models", "settings"],
+);
 
-const aiConfigJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["providers"],
-  properties: {
-    defaultProviderId: { type: "string", minLength: 1 },
-    modelTiers: {
-      type: "object",
-      additionalProperties: false,
-      required: ["light", "heavy"],
-      properties: {
+const aiConfigJsonSchema = closedObjectSchema(
+  {
+    defaultProviderId: nonEmptyStringJsonSchema,
+    modelTiers: closedObjectSchema(
+      {
         light: modelTierTargetJsonSchema,
         heavy: modelTierTargetJsonSchema,
       },
-    },
+      ["light", "heavy"],
+    ),
     providers: {
       type: "array",
       items: aiProviderConfigJsonSchema,
     },
   },
-} as const;
+  ["providers"],
+);
 
-const platformConfigJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["id", "type", "enabled", "credentials", "settings"],
-  properties: {
-    id: { type: "string", minLength: 1 },
-    type: { type: "string", minLength: 1 },
-    enabled: { type: "boolean" },
-    credentials: { type: "object", additionalProperties: true },
-    settings: { type: "object", additionalProperties: true },
-  },
-} as const;
-
-const profileReviewJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["acknowledgedWarnings"],
-  properties: {
+const profileReviewJsonSchema = closedObjectSchema(
+  {
     acknowledgedWarnings: {
       type: "array",
-      items: { type: "string", minLength: 1 },
+      items: nonEmptyStringJsonSchema,
     },
   },
-} as const;
+  ["acknowledgedWarnings"],
+);
 
-const memoryConfigJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["enabled"],
-  properties: {
-    enabled: { type: "boolean" },
+const agentIdentityJsonSchema = closedObjectSchema(
+  {
+    timeZone: nonEmptyStringJsonSchema,
   },
-} as const;
+  ["timeZone"],
+);
 
-const agentIdentityJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["timeZone"],
-  properties: {
-    timeZone: { type: "string", minLength: 1 },
-  },
-} as const;
-
-const userConfigProfileJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: [
-    "id",
-    "name",
-    "inboundAllowlist",
-    "outboundAllowlist",
-    "identity",
-    "ai",
-  ],
-  properties: {
+const userConfigProfileJsonSchema = closedObjectSchema(
+  {
     id: profileIdJsonSchema,
-    name: { type: "string", minLength: 1 },
-    inboundAllowlist: {
-      type: "array",
-      items: { type: "string" },
-    },
-    outboundAllowlist: {
-      type: "array",
-      items: { type: "string" },
-    },
+    name: nonEmptyStringJsonSchema,
+    inboundAllowlist: allowlistJsonSchema,
+    outboundAllowlist: allowlistJsonSchema,
     identity: agentIdentityJsonSchema,
     ai: aiConfigJsonSchema,
     review: profileReviewJsonSchema,
   },
-} as const;
+  ["id", "name", "inboundAllowlist", "outboundAllowlist", "identity", "ai"],
+);
 
-const selectionRequestJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["selectedProfileId"],
-  properties: {
+const selectionRequestJsonSchema = closedObjectSchema(
+  {
     selectedProfileId: profileIdJsonSchema,
   },
-} as const;
+  ["selectedProfileId"],
+);
 
-const profilePathParamsJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["profileId"],
-  properties: {
+const profilePathParamsJsonSchema = closedObjectSchema(
+  {
     profileId: profileIdJsonSchema,
   },
-} as const;
+  ["profileId"],
+);
 
-const replaceProfileRequestJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: [
+const replaceProfileRequestJsonSchema = closedObjectSchema(
+  {
+    name: profileNameJsonSchema,
+    inboundAllowlist: allowlistJsonSchema,
+    outboundAllowlist: allowlistJsonSchema,
+    identity: agentIdentityJsonSchema,
+    ai: aiConfigJsonSchema,
+    acknowledgedWarnings: {
+      type: "array",
+      items: nonEmptyStringJsonSchema,
+    },
+  },
+  [
     "name",
     "inboundAllowlist",
     "outboundAllowlist",
@@ -448,200 +381,135 @@ const replaceProfileRequestJsonSchema = {
     "ai",
     "acknowledgedWarnings",
   ],
-  properties: {
-    name: { type: "string", minLength: 1, maxLength: 100 },
-    inboundAllowlist: {
-      type: "array",
-      items: { type: "string" },
-    },
-    outboundAllowlist: {
-      type: "array",
-      items: { type: "string" },
-    },
-    identity: agentIdentityJsonSchema,
-    ai: aiConfigJsonSchema,
-    acknowledgedWarnings: {
-      type: "array",
-      items: { type: "string", minLength: 1 },
-    },
-  },
+);
+
+const readinessIssuesJsonSchema = {
+  type: "array",
+  items: configurationIssueJsonSchema,
 } as const;
 
-const profileRegistryResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["data"],
-  properties: {
-    data: {
-      type: "object",
-      additionalProperties: false,
-      required: [
-        "status",
-        "selectedProfileId",
-        "memoryInfrastructure",
-        "profiles",
-      ],
-      properties: {
-        status: {
-          type: "string",
-          enum: ["invalid", "review_required", "restart_required", "ready"],
-        },
-        selectedProfileId: profileIdJsonSchema,
-        memoryInfrastructure: {
-          type: "object",
-          additionalProperties: false,
-          required: ["enabled", "databaseMode", "engine", "storageKind"],
-          properties: {
-            enabled: { type: "boolean" },
-            databaseMode: {
-              type: "string",
-              enum: ["managed", "external", "unconfigured"],
-            },
-            engine: { type: "string", enum: ["PostgreSQL 17"] },
-            host: { type: "string" },
-            port: { type: "integer", minimum: 1, maximum: 65535 },
-            database: { type: "string" },
-            storageKind: {
-              type: "string",
-              enum: ["docker-volume", "external", "unconfigured"],
-            },
-            storageLocation: { type: "string" },
+const profileRegistryResponseJsonSchema = dataResponseSchema(
+  closedObjectSchema(
+    {
+      status: {
+        type: "string",
+        enum: ["invalid", "review_required", "restart_required", "ready"],
+      },
+      selectedProfileId: profileIdJsonSchema,
+      memoryInfrastructure: closedObjectSchema(
+        {
+          enabled: { type: "boolean" },
+          databaseMode: {
+            type: "string",
+            enum: ["managed", "external", "unconfigured"],
           },
+          engine: { type: "string", enum: ["PostgreSQL 17"] },
+          host: stringJsonSchema,
+          port: { type: "integer", minimum: 1, maximum: 65535 },
+          database: stringJsonSchema,
+          storageKind: {
+            type: "string",
+            enum: ["docker-volume", "external", "unconfigured"],
+          },
+          storageLocation: stringJsonSchema,
         },
-        profiles: {
-          type: "array",
-          items: profileMetadataJsonSchema,
-        },
-        issues: {
-          type: "array",
-          items: configurationIssueJsonSchema,
-        },
-        warnings: {
-          type: "array",
-          items: configurationIssueJsonSchema,
+        ["enabled", "databaseMode", "engine", "storageKind"],
+      ),
+      profiles: {
+        type: "array",
+        items: profileMetadataJsonSchema,
+      },
+      issues: readinessIssuesJsonSchema,
+      warnings: readinessIssuesJsonSchema,
+    },
+    ["status", "selectedProfileId", "memoryInfrastructure", "profiles"],
+  ),
+);
+
+const profileResponseJsonSchema = dataResponseSchema(
+  closedObjectSchema(
+    {
+      profile: userConfigProfileJsonSchema,
+      readiness: {
+        type: "object",
+        properties: {
+          status: stringJsonSchema,
+          issues: readinessIssuesJsonSchema,
+          warnings: readinessIssuesJsonSchema,
         },
       },
     },
-  },
-} as const;
+    ["profile"],
+  ),
+);
 
-const profileResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["data"],
-  properties: {
-    data: {
-      type: "object",
-      additionalProperties: false,
-      required: ["profile"],
-      properties: {
-        profile: userConfigProfileJsonSchema,
-        readiness: {
-          type: "object",
-          properties: {
-            status: { type: "string" },
-            issues:
-              profileRegistryResponseJsonSchema.properties.data.properties
-                .issues,
-            warnings:
-              profileRegistryResponseJsonSchema.properties.data.properties
-                .warnings,
-          },
-        },
-      },
+const applicationStatusJsonSchema = closedObjectSchema(
+  {
+    state: {
+      type: "string",
+      enum: ["ready", "pending", "applying", "degraded"],
     },
+    selectedProfileId: stringJsonSchema,
+    selectedRevision: stringJsonSchema,
+    appliedProfileId: { type: ["string", "null"] },
+    appliedRevision: { type: ["string", "null"] },
   },
-} as const;
-
-const applicationStatusJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: [
+  [
     "state",
     "selectedProfileId",
     "selectedRevision",
     "appliedProfileId",
     "appliedRevision",
   ],
-  properties: {
-    state: {
-      type: "string",
-      enum: ["ready", "pending", "applying", "degraded"],
-    },
-    selectedProfileId: { type: "string" },
-    selectedRevision: { type: "string" },
-    appliedProfileId: { type: ["string", "null"] },
-    appliedRevision: { type: ["string", "null"] },
-  },
-} as const;
+);
 
-const profileMutationResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["data"],
-  properties: {
-    data: {
-      type: "object",
-      additionalProperties: false,
-      required: ["profile", "restartRequired"],
-      properties: {
-        profile: userConfigProfileJsonSchema,
-        restartRequired: { type: "boolean" },
-        application: applicationStatusJsonSchema,
-      },
+const profileMutationResponseJsonSchema = dataResponseSchema(
+  closedObjectSchema(
+    {
+      profile: userConfigProfileJsonSchema,
+      restartRequired: { type: "boolean" },
+      application: applicationStatusJsonSchema,
     },
-  },
-} as const;
+    ["profile", "restartRequired"],
+  ),
+);
 
-const acceptedMessageResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["data"],
-  properties: {
-    data: {
-      type: "object",
-      additionalProperties: false,
-      required: ["status", "requestId"],
-      properties: {
-        status: { type: "string", enum: ["accepted"] },
-        requestId: { type: "string" },
-      },
+const acceptedMessageResponseJsonSchema = dataResponseSchema(
+  closedObjectSchema(
+    {
+      status: { type: "string", enum: ["accepted"] },
+      requestId: stringJsonSchema,
     },
-  },
-} as const;
+    ["status", "requestId"],
+  ),
+);
 
-const errorResponseJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["error"],
-  properties: {
-    error: {
-      type: "object",
-      additionalProperties: false,
-      required: ["code", "message", "requestId"],
-      properties: {
-        code: { type: "string" },
-        message: { type: "string" },
-        requestId: { type: "string" },
+const errorResponseJsonSchema = closedObjectSchema(
+  {
+    error: closedObjectSchema(
+      {
+        code: stringJsonSchema,
+        message: stringJsonSchema,
+        requestId: stringJsonSchema,
         fieldErrors: {
           type: "array",
           maxItems: 40,
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["path", "message"],
-            properties: {
-              path: { type: "string" },
-              message: { type: "string" },
+          items: closedObjectSchema(
+            {
+              path: stringJsonSchema,
+              message: stringJsonSchema,
             },
-          },
+            ["path", "message"],
+          ),
         },
       },
-    },
+      ["code", "message", "requestId"],
+    ),
   },
-} as const;
+  ["error"],
+);
 
-export interface CreateHttpApplicationOptions {
+interface CreateHttpApplicationOptions {
   config: ServerConfig;
   gatewayAuth?: GatewayAuthenticator;
   webGateway?: WebMessageGateway;
@@ -683,24 +551,33 @@ export async function createHttpApplication(
     },
   });
 
+  const authenticator =
+    options.gatewayAuth ??
+    createGatewayAuthenticator(options.config.gatewayToken);
+  const requireManagementToken = requireGatewayToken(
+    authenticator,
+    "management",
+  );
+  const requireMessagesToken = requireGatewayToken(authenticator, "messages");
+
   registerModuleTemplateRoutes(
     app,
-    requireGatewayToken(options, "management"),
+    requireManagementToken,
     options.moduleTemplates,
   );
   registerIdentityPersonaRoutes(
     app,
-    requireGatewayToken(options, "management"),
+    requireManagementToken,
     options.identityPersona,
   );
   registerMemoryGraphRoutes(
     app,
-    requireGatewayToken(options, "management"),
+    requireManagementToken,
     options.memoryGraph ?? (() => undefined),
   );
   registerModuleSettingsRoutes(
     app,
-    requireGatewayToken(options, "management"),
+    requireManagementToken,
     options.moduleSettings,
   );
 
@@ -743,31 +620,25 @@ export async function createHttpApplication(
   registerMessageTargetRoutes(
     app,
     options.messageTargets ?? (() => undefined),
-    requireGatewayToken(options, "management"),
+    requireManagementToken,
   );
 
-  registerInspectionRoutes(
-    app,
-    options.inspection,
-    requireGatewayToken(options, "management"),
-  );
+  registerInspectionRoutes(app, options.inspection, requireManagementToken);
 
   app.get(
     "/api/v1/metrics/model-requests",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Metrics"],
         summary: "Read aggregated light and heavy model request metrics",
         security: [{ bearerAuth: [] }],
-        querystring: {
-          type: "object",
-          additionalProperties: false,
-          required: ["window"],
-          properties: {
+        querystring: closedObjectSchema(
+          {
             window: { type: "string", enum: ["24h", "7d", "30d"] },
           },
-        },
+          ["window"],
+        ),
       },
     },
     async (request, reply) => {
@@ -813,7 +684,7 @@ export async function createHttpApplication(
   app.get(
     "/api/v1/configuration/status",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: { tags: ["Configuration"], security: [{ bearerAuth: [] }] },
     },
     async (_request, reply) => {
@@ -838,19 +709,17 @@ export async function createHttpApplication(
   app.post(
     "/api/v1/configuration/apply",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Configuration"],
         security: [{ bearerAuth: [] }],
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["selectedProfileId", "revision"],
-          properties: {
+        body: closedObjectSchema(
+          {
             selectedProfileId: { type: "string", minLength: 1, maxLength: 100 },
-            revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            revision: revisionJsonSchema,
           },
-        },
+          ["selectedProfileId", "revision"],
+        ),
       },
     },
     async (request, reply) => {
@@ -864,7 +733,7 @@ export async function createHttpApplication(
       const input = z
         .strictObject({
           selectedProfileId: z.string().min(1).max(100),
-          revision: z.string().regex(/^[a-f0-9]{64}$/u),
+          revision: revisionSchema,
         })
         .parse(request.body);
       try {
@@ -896,7 +765,7 @@ export async function createHttpApplication(
             `adapter-status:${request.ip}`,
         },
       },
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Adapters"],
         security: [{ bearerAuth: [] }],
@@ -921,7 +790,7 @@ export async function createHttpApplication(
   app.get(
     "/api/v1/features",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Features"],
         summary: "Read independent feature switches",
@@ -941,24 +810,22 @@ export async function createHttpApplication(
   app.put(
     "/api/v1/features/:featureId",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Features"],
         summary: "Save the desired feature state for the next restart",
         params: {
           type: "object",
           required: ["featureId"],
-          properties: { featureId: { type: "string" } },
+          properties: { featureId: stringJsonSchema },
         },
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["enabled", "revision"],
-          properties: {
+        body: closedObjectSchema(
+          {
             enabled: { type: "boolean" },
-            revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            revision: revisionJsonSchema,
           },
-        },
+          ["enabled", "revision"],
+        ),
       },
     },
     async (request, reply) => {
@@ -975,29 +842,22 @@ export async function createHttpApplication(
       const input = z
         .strictObject({
           enabled: z.boolean(),
-          revision: z.string().regex(/^[a-f0-9]{64}$/u),
+          revision: revisionSchema,
         })
         .parse(request.body);
-      try {
-        return {
-          data: await options.featureManagement.toggle(
-            featureId,
-            input.enabled,
-            input.revision,
-          ),
-        };
-      } catch (error) {
-        if (error instanceof FeatureManagementError)
-          throw new ApiGatewayError(error.code, error.code, error.status);
-        throw error;
-      }
+      const features = options.featureManagement;
+      return {
+        data: await featureMutation(() =>
+          features.toggle(featureId, input.enabled, input.revision),
+        ),
+      };
     },
   );
 
   app.get(
     "/api/v1/napcat",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: { tags: ["NapCat"], summary: "Read NapCat configuration status" },
     },
     async () => {
@@ -1019,7 +879,7 @@ export async function createHttpApplication(
   app.put(
     "/api/v1/napcat",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: { tags: ["NapCat"], summary: "Save NapCat configuration" },
     },
     async (request) => {
@@ -1029,42 +889,13 @@ export async function createHttpApplication(
         throw new Error("NapCat configuration management is unavailable");
       }
       const current = await management.getNapCatSettings();
-      let result;
-      try {
-        result = await options.featureManagement.updateNapCat(
-          {
-            enabled: body.enabled,
-            ...(body.wsUrl ? { wsUrl: body.wsUrl } : {}),
-            ...(body.accessToken?.trim()
-              ? { accessToken: body.accessToken.trim() }
-              : current.accessToken === undefined
-                ? {}
-                : { accessToken: current.accessToken }),
-            ...(body.selfId ? { selfId: body.selfId } : {}),
-            reconnectMs: body.reconnectMs,
-            ...(body.captureEnabled !== undefined
-              ? { captureEnabled: body.captureEnabled }
-              : current.captureEnabled !== undefined
-                ? { captureEnabled: current.captureEnabled }
-                : {}),
-            ...(body.captureGroups !== undefined
-              ? { captureGroups: body.captureGroups }
-              : current.captureGroups !== undefined
-                ? { captureGroups: current.captureGroups }
-                : {}),
-            ...(body.captureQueueLimit !== undefined
-              ? { captureQueueLimit: body.captureQueueLimit }
-              : current.captureQueueLimit !== undefined
-                ? { captureQueueLimit: current.captureQueueLimit }
-                : {}),
-          },
+      const features = options.featureManagement;
+      const result = await featureMutation(() =>
+        features.updateNapCat(
+          mergeNapCatSettings(body, current),
           body.revision,
-        );
-      } catch (error) {
-        if (error instanceof FeatureManagementError)
-          throw new ApiGatewayError(error.code, error.code, error.status);
-        throw error;
-      }
+        ),
+      );
       const settings = await management.getNapCatSettings();
       return {
         data: {
@@ -1078,7 +909,7 @@ export async function createHttpApplication(
   app.post(
     "/api/v1/models/discover",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Models"],
         summary: "Discover models from an OpenAI-compatible provider",
@@ -1086,11 +917,7 @@ export async function createHttpApplication(
         body: modelDiscoveryRequestJsonSchema,
         response: {
           200: modelDiscoveryResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          502: errorResponseJsonSchema,
-          504: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 429, 502, 504),
         },
       },
     },
@@ -1110,16 +937,14 @@ export async function createHttpApplication(
   app.get(
     "/api/v1/profiles",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Read profile metadata and selected profile readiness",
         security: [{ bearerAuth: [] }],
         response: {
           200: profileRegistryResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(401, 429, 500),
         },
       },
     },
@@ -1131,7 +956,7 @@ export async function createHttpApplication(
   app.post(
     "/api/v1/profiles",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Create a named profile without selecting it",
@@ -1139,11 +964,7 @@ export async function createHttpApplication(
         body: createProfileRequestJsonSchema,
         response: {
           201: profileMutationResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          409: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 409, 429, 500),
         },
       },
     },
@@ -1159,7 +980,7 @@ export async function createHttpApplication(
   app.put(
     "/api/v1/profiles/selection",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Select the global runtime profile",
@@ -1167,11 +988,7 @@ export async function createHttpApplication(
         body: selectionRequestJsonSchema,
         response: {
           200: profileMutationResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          404: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 404, 429, 500),
         },
       },
     },
@@ -1188,7 +1005,7 @@ export async function createHttpApplication(
   app.get(
     "/api/v1/profiles/:profileId",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Read one profile by explicit profile id",
@@ -1196,12 +1013,7 @@ export async function createHttpApplication(
         params: profilePathParamsJsonSchema,
         response: {
           200: profileResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          404: errorResponseJsonSchema,
-          409: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 404, 409, 429, 500),
         },
       },
     },
@@ -1219,7 +1031,7 @@ export async function createHttpApplication(
   app.put(
     "/api/v1/profiles/:profileId",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Replace one profile by explicit profile id",
@@ -1228,12 +1040,7 @@ export async function createHttpApplication(
         body: replaceProfileRequestJsonSchema,
         response: {
           200: profileMutationResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          404: errorResponseJsonSchema,
-          409: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 404, 409, 429, 500),
         },
       },
     },
@@ -1252,7 +1059,7 @@ export async function createHttpApplication(
   app.delete(
     "/api/v1/profiles/:profileId",
     {
-      onRequest: requireGatewayToken(options, "management"),
+      onRequest: requireManagementToken,
       schema: {
         tags: ["Profiles"],
         summary: "Delete one non-default, non-selected profile",
@@ -1260,12 +1067,7 @@ export async function createHttpApplication(
         params: profilePathParamsJsonSchema,
         response: {
           204: { type: "null" },
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          404: errorResponseJsonSchema,
-          409: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 404, 409, 429, 500),
         },
       },
     },
@@ -1286,7 +1088,7 @@ export async function createHttpApplication(
           reply.header("Cache-Control", "no-store");
           done();
         },
-        requireGatewayToken(options, "messages"),
+        requireMessagesToken,
       ],
       // 私聊增量同步使用独立预算，避免正常轮询耗尽普通发送/管理请求额度。
       config: { rateLimit: { max: 120, timeWindow: 60_000 } },
@@ -1294,16 +1096,14 @@ export async function createHttpApplication(
         tags: ["Messages"],
         summary: "Read persisted messages from one Web conversation",
         security: [{ bearerAuth: [] }],
-        querystring: {
-          type: "object",
-          additionalProperties: false,
-          required: ["conversationId"],
-          properties: {
+        querystring: closedObjectSchema(
+          {
             conversationId: { type: "string", format: "uuid" },
             afterInbound: { type: "string", minLength: 1, maxLength: 128 },
             afterOutbound: { type: "string", minLength: 1, maxLength: 128 },
           },
-        },
+          ["conversationId"],
+        ),
       },
     },
     async (request) => {
@@ -1334,7 +1134,7 @@ export async function createHttpApplication(
   app.post(
     "/api/v1/messages",
     {
-      onRequest: requireGatewayToken(options, "messages"),
+      onRequest: requireMessagesToken,
       schema: {
         tags: ["Messages"],
         summary: "Validate and dispatch a message to Kaguya Runtime",
@@ -1342,13 +1142,7 @@ export async function createHttpApplication(
         body: messageBodyJsonSchema,
         response: {
           202: acceptedMessageResponseJsonSchema,
-          400: errorResponseJsonSchema,
-          401: errorResponseJsonSchema,
-          413: errorResponseJsonSchema,
-          415: errorResponseJsonSchema,
-          429: errorResponseJsonSchema,
-          500: errorResponseJsonSchema,
-          503: errorResponseJsonSchema,
+          ...errorResponses(400, 401, 413, 415, 429, 500, 503),
         },
       },
     },
@@ -1515,14 +1309,11 @@ function coreUnavailableError(): ApiGatewayError {
 }
 
 function mapModelDiscoveryError(error: unknown): ApiGatewayError {
-  if (!(error instanceof OpenAiCompatibleModelDiscoveryError)) {
-    return new ApiGatewayError(
-      "model_provider_failed",
-      "Unable to fetch models from provider",
-      502,
-    );
-  }
-  switch (error.kind) {
+  const kind =
+    error instanceof OpenAiCompatibleModelDiscoveryError
+      ? error.kind
+      : "provider";
+  switch (kind) {
     case "configuration":
       return new ApiGatewayError(
         "model_discovery_invalid",
@@ -1550,17 +1341,43 @@ function mapModelDiscoveryError(error: unknown): ApiGatewayError {
   }
 }
 
+async function featureMutation<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof FeatureManagementError)
+      throw new ApiGatewayError(error.code, error.code, error.status);
+    throw error;
+  }
+}
+
+function mergeNapCatSettings(
+  body: z.infer<typeof napCatSettingsRequestSchema>,
+  current: NapCatSettings,
+): NapCatSettings {
+  const accessToken = body.accessToken?.trim() || current.accessToken;
+  const captureEnabled = body.captureEnabled ?? current.captureEnabled;
+  const captureGroups = body.captureGroups ?? current.captureGroups;
+  const captureQueueLimit = body.captureQueueLimit ?? current.captureQueueLimit;
+  return {
+    enabled: body.enabled,
+    ...(body.wsUrl ? { wsUrl: body.wsUrl } : {}),
+    ...(accessToken === undefined ? {} : { accessToken }),
+    ...(body.selfId ? { selfId: body.selfId } : {}),
+    reconnectMs: body.reconnectMs,
+    ...(captureEnabled === undefined ? {} : { captureEnabled }),
+    ...(captureGroups === undefined ? {} : { captureGroups }),
+    ...(captureQueueLimit === undefined ? {} : { captureQueueLimit }),
+  };
+}
+
 function requireGatewayToken(
-  options: CreateHttpApplicationOptions,
+  authenticator: GatewayAuthenticator,
   scope: GatewayScope,
 ) {
-  const authenticator =
-    options.gatewayAuth ??
-    createGatewayAuthenticator(options.config.gatewayToken);
   return async (request: FastifyRequest, reply: FastifyReply) => {
-    const authorization = request.headers.authorization?.trim() ?? "";
-    const match = /^Bearer[ \t]+(.+)$/i.exec(authorization);
-    const suppliedToken = match?.[1]?.trim() ?? "";
+    const suppliedToken =
+      matchBearerToken(request.headers.authorization?.trim())?.trim() ?? "";
     if (!(await authenticator.authorize(suppliedToken, scope))) {
       return reply
         .code(401)
@@ -1643,17 +1460,8 @@ function hasValidGatewayToken(
   request: FastifyRequest,
   expectedToken: string,
 ): boolean {
-  const authorization = request.headers.authorization?.trim() ?? "";
-  const match = /^Bearer[ \t]+(.+)$/i.exec(authorization);
-  if (match === null) {
-    return false;
-  }
-  const suppliedToken = match[1]?.trim() ?? "";
-  const expected = Buffer.from(expectedToken);
-  const supplied = Buffer.from(suppliedToken);
-  return (
-    expected.length === supplied.length && timingSafeEqual(expected, supplied)
-  );
+  const token = matchBearerToken(request.headers.authorization?.trim());
+  return token !== undefined && safeEqual(expectedToken, token.trim());
 }
 
 function validRequestId(value: string | string[] | undefined) {

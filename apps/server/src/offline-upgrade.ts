@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -53,7 +53,7 @@ export const offlineTargetSchema = z
   .strict();
 type Target = z.infer<typeof offlineTargetSchema>;
 type Transaction = Pick<SqlDatabase, "query" | "exec">;
-export class OfflineUpgradeError extends Error {
+class OfflineUpgradeError extends Error {
   constructor(readonly code: string) {
     super(code);
   }
@@ -65,7 +65,10 @@ const hash = (data: Uint8Array | string) =>
   createHash("sha256").update(data).digest("hex");
 
 /** 拒绝符号链接和宽松权限；只通过已打开的同一文件描述符检查并读取，不自动修复文件权限。 */
-export async function readRestrictedFile(path: string): Promise<Buffer> {
+async function withRestrictedFile<T>(
+  path: string,
+  read: (handle: FileHandle) => Promise<T>,
+): Promise<T> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await handle.stat();
@@ -75,28 +78,22 @@ export async function readRestrictedFile(path: string): Promise<Buffer> {
       stat.uid !== process.getuid?.()
     )
       fail("restricted-file-required");
-    return await handle.readFile();
+    return await read(handle);
   } finally {
     await handle.close();
   }
 }
-async function fileHash(path: string): Promise<string> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await handle.stat();
-    if (
-      !stat.isFile() ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.uid !== process.getuid?.()
-    )
-      fail("restricted-file-required");
+export function readRestrictedFile(path: string): Promise<Buffer> {
+  return withRestrictedFile(path, (handle) => handle.readFile());
+}
+
+function fileHash(path: string): Promise<string> {
+  return withRestrictedFile(path, async (handle) => {
     const digest = createHash("sha256");
     for await (const chunk of handle.createReadStream({ autoClose: false }))
       digest.update(chunk);
     return digest.digest("hex");
-  } finally {
-    await handle.close();
-  }
+  });
 }
 export function offlineKinds(): readonly InformationKindDefinition<
   string,

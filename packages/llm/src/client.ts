@@ -18,6 +18,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  z,
   nativeResponseSchema,
   type NativeToolDeclaration,
   type NativeToolCall,
@@ -339,7 +340,6 @@ export class KaguyaLlmClient {
           }),
         );
         usage = addUsage(usage, result.usage);
-        attemptCount = 1;
         signal.throwIfAborted();
         const calls: NativeToolCall[] = rawCalls.map((raw) => {
           let input: NativeToolCall["input"] = null;
@@ -368,51 +368,42 @@ export class KaguyaLlmClient {
           };
         });
         // 仅保存 assistant 原生输出；SDK 自造 tool-error 由 Runtime 的持久拒绝事实替代。
-        const native = nativeResponseSchema.parse(
-          JSON.parse(
-            JSON.stringify({
-              version: 1,
-              messages: result.response.messages
-                .filter((m) => m.role === "assistant")
-                .map((m) => ({
-                  ...m,
-                  content: Array.isArray(m.content)
-                    ? m.content.map((part) => {
-                        if (part.type !== "tool-call") return part;
-                        const raw = rawCalls.find(
-                          (c) =>
-                            c.toolCallId === part.toolCallId &&
-                            c.toolName === part.toolName,
-                        );
-                        if (!raw)
-                          throw new Error("Native call identity mismatch");
-                        // openai-compatible 的正式 providerOptions 扩展在其 JSON.stringify(input) 之后应用。
-                        // 保留参数原文（含非法 JSON 与空白），不靠替换 HTTP 文本或修改全局 JSON 实现。
-                        return {
-                          ...part,
-                          rawInput: raw.input,
-                          providerOptions: {
-                            ...part.providerOptions,
-                            openaiCompatible: {
-                              ...part.providerOptions?.openaiCompatible,
-                              id: raw.toolCallId,
-                              type: "function",
-                              function: {
-                                name: raw.toolName,
-                                arguments: raw.input,
-                              },
-                            },
+        const native = nativeResponse(
+          result.response.messages
+            .filter((m) => m.role === "assistant")
+            .map((m) => ({
+              ...m,
+              content: Array.isArray(m.content)
+                ? m.content.map((part) => {
+                    if (part.type !== "tool-call") return part;
+                    const raw = rawCalls.find(
+                      (c) =>
+                        c.toolCallId === part.toolCallId &&
+                        c.toolName === part.toolName,
+                    );
+                    if (!raw) throw new Error("Native call identity mismatch");
+                    // openai-compatible 的正式 providerOptions 扩展在其 JSON.stringify(input) 之后应用。
+                    // 保留参数原文（含非法 JSON 与空白），不靠替换 HTTP 文本或修改全局 JSON 实现。
+                    return {
+                      ...part,
+                      rawInput: raw.input,
+                      providerOptions: {
+                        ...part.providerOptions,
+                        openaiCompatible: {
+                          ...part.providerOptions?.openaiCompatible,
+                          id: raw.toolCallId,
+                          type: "function",
+                          function: {
+                            name: raw.toolName,
+                            arguments: raw.input,
                           },
-                        };
-                      })
-                    : m.content,
-                })),
-              reasoning: result.reasoning,
-              ...(result.providerMetadata
-                ? { providerMetadata: result.providerMetadata }
-                : {}),
-            }),
-          ),
+                        },
+                      },
+                    };
+                  })
+                : m.content,
+            })),
+          result,
         );
         const metrics = {
           native,
@@ -478,18 +469,7 @@ export class KaguyaLlmClient {
               : result.output;
           usage = addUsage(usage, result.usage);
           signal.throwIfAborted();
-          native = nativeResponseSchema.parse(
-            JSON.parse(
-              JSON.stringify({
-                version: 1,
-                messages: result.response.messages,
-                reasoning: result.reasoning,
-                ...(result.providerMetadata
-                  ? { providerMetadata: result.providerMetadata }
-                  : {}),
-              }),
-            ),
-          );
+          native = nativeResponse(result.response.messages, result);
           break;
         } catch (error) {
           if (
@@ -629,8 +609,8 @@ function providerFailure(error: unknown): ProviderFailure | undefined {
   ) {
     try {
       const parsed: unknown = JSON.parse(apiError.responseBody);
-      if (isRecord(parsed))
-        body = isRecord(parsed.error) ? parsed.error : parsed;
+      if (z.util.isObject(parsed))
+        body = z.util.isObject(parsed.error) ? parsed.error : parsed;
     } catch {
       // 非 JSON/HTML 响应只允许 HTTP 状态参与诊断。
     }
@@ -711,14 +691,28 @@ function findApiCallError(error: unknown): APICallError | undefined {
     seen.add(current);
     if (APICallError.isInstance(current)) return current;
     if (RetryError.isInstance(current)) current = current.lastError;
-    else if (isRecord(current)) current = current.cause;
+    else if (z.util.isObject(current)) current = current.cause;
     else return undefined;
   }
   return undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function nativeResponse(
+  messages: unknown,
+  result: { reasoning: unknown; providerMetadata?: unknown },
+): NativeResponse {
+  return nativeResponseSchema.parse(
+    JSON.parse(
+      JSON.stringify({
+        version: 1,
+        messages,
+        reasoning: result.reasoning,
+        ...(result.providerMetadata
+          ? { providerMetadata: result.providerMetadata }
+          : {}),
+      }),
+    ),
+  );
 }
 
 function allowedIdentifier<T extends string>(

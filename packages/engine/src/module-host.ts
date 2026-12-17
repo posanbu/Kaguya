@@ -12,20 +12,6 @@
  * 拒绝迟到写入并聚合清理错误；inspect 仅包含哈希、身份、声明与绑定，不暴露配置值。
  * inspect 同时投影模块拥有的静态检查视图，历史和存储查询由 Server 的只读端口执行。
  */
-/**
- * prepare 将 registerOnce 的 openScope 约束透传给 Core，保持来源和 context 的校验。
- * Cordis lifecycle 通过 mount/unmount 拥有每个模块的创建和释放；宿主保留能力预检、订阅及有界排空责任。
- * 功能概述：按唯一 SDK Catalog 协议预检并托管模块，严格隔离声明能力与业务原子。
- * 主要职责：preflight 在任何 create 前验证配置、kind、Selector、renderer 和能力图；
- * start 按确定性拓扑顺序创建/启动，全部成功后开放订阅和可靠投递，再调用 ready 登记可被消费的启动任务；失败逆序 stop/dispose。
- * 代码库关系：Runtime 先把 catalogInformationKinds 注册到 Core，再调用本宿主；
- * durable 订阅由 Core 的 ReliableInformationRunner 执行并受 claim fencing 保护；
- * SDK 的 use/select/registerOnce/commitTerminal 始终受清单约束，Core 负责最终原子验证与故障事实。
- * 输入输出与副作用：设置 parse 后深冻结；回滚取消全部 prepared activation，关闭有界排空 live handler；
- * 每个 stop/dispose hook 都受 drainTimeoutMs 限制，超时记录实例与钩子名称并继续逆序清理，
- * 拒绝迟到写入并聚合清理错误；inspect 仅包含哈希、身份、声明与绑定，不暴露配置值。
- * inspect 同时投影模块拥有的静态检查视图，历史和存储查询由 Server 的只读端口执行。
- */
 import { createHash } from "node:crypto";
 import {
   z,
@@ -91,7 +77,7 @@ export interface ModuleHostObservation {
 export type ModuleHostObserver = (
   observation: ModuleHostObservation,
 ) => void | Promise<void>;
-export class MissingModuleCapabilityError extends Error {
+class MissingModuleCapabilityError extends Error {
   readonly code = "MODULE_CAPABILITY_MISSING";
   constructor(
     readonly capabilityId: string,
@@ -403,6 +389,18 @@ export class ModuleHost {
     })();
     return this.#stopPromise;
   }
+  private async cleanupHook(
+    module: ActiveInformationModule,
+    hook: "stop" | "dispose",
+    failures: unknown[],
+  ) {
+    try {
+      await runCleanupHook(module, hook, this.#options.drainTimeoutMs ?? 5000);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+
   private async cleanup(): Promise<unknown[]> {
     // create 抛出时尚未进入 active，但其已获得的 signal 同样必须取消。
     for (const controller of this.#controllers) controller.abort();
@@ -410,29 +408,13 @@ export class ModuleHost {
       const modules = this.#active.splice(0).reverse(),
         failures: unknown[] = [];
       for (const module of modules)
-        try {
-          await runCleanupHook(
-            module,
-            "stop",
-            this.#options.drainTimeoutMs ?? 5000,
-          );
-        } catch (error) {
-          failures.push(error);
-        }
+        await this.cleanupHook(module, "stop", failures);
       await boundedDrain(
         [...this.#inFlight],
         this.#options.drainTimeoutMs ?? 5000,
       );
       for (const module of modules)
-        try {
-          await runCleanupHook(
-            module,
-            "dispose",
-            this.#options.drainTimeoutMs ?? 5000,
-          );
-        } catch (error) {
-          failures.push(error);
-        }
+        await this.cleanupHook(module, "dispose", failures);
       this.#values.clear();
       this.#controllers.clear();
       return failures;
@@ -481,15 +463,7 @@ export class ModuleHost {
       } catch (error) {
         failures.push(error);
       }
-      try {
-        await runCleanupHook(
-          module,
-          "stop",
-          this.#options.drainTimeoutMs ?? 5000,
-        );
-      } catch (error) {
-        failures.push(error);
-      }
+      await this.cleanupHook(module, "stop", failures);
       try {
         await boundedDrain(
           [...(this.#moduleInFlight.get(instanceId) ?? [])],
@@ -499,15 +473,7 @@ export class ModuleHost {
       } catch (error) {
         failures.push(error);
       }
-      try {
-        await runCleanupHook(
-          module,
-          "dispose",
-          this.#options.drainTimeoutMs ?? 5000,
-        );
-      } catch (error) {
-        failures.push(error);
-      }
+      await this.cleanupHook(module, "dispose", failures);
       this.#active.splice(this.#active.indexOf(module), 1);
       for (const value of module.provisions)
         this.#values.delete(value.capability.id);
@@ -1147,9 +1113,7 @@ function moduleLifecycleObservation(
 
 function validateStartupDescription(value: unknown): ModuleStartupDescription {
   if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
+    !z.util.isObject(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   )
     throw new Error("Invalid module startup description");
@@ -1161,12 +1125,7 @@ function validateStartupDescription(value: unknown): ModuleStartupDescription {
     Array.from(description.summary).length > 512
   )
     throw new Error("Invalid module startup summary");
-  if (
-    description.fields !== undefined &&
-    (typeof description.fields !== "object" ||
-      description.fields === null ||
-      Array.isArray(description.fields))
-  )
+  if (description.fields !== undefined && !z.util.isObject(description.fields))
     throw new Error("Invalid module startup fields");
   const fields =
     description.fields === undefined
@@ -1208,9 +1167,7 @@ function cloneStartupFields(value: unknown): JsonObject {
 
 function cloneStartupObject(value: unknown): JsonObject | undefined {
   if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
+    !z.util.isObject(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   )
     return undefined;

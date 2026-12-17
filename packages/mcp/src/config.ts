@@ -173,9 +173,6 @@ export function digest(value: unknown): string {
     .update(JSON.stringify(canonical(value)))
     .digest("hex");
 }
-export function connectionRevision(config: McpConnectionConfig) {
-  return digest(config);
-}
 export async function loadMcpConfiguration(
   root: string,
 ): Promise<McpConfiguration> {

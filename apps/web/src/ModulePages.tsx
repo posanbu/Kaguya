@@ -8,16 +8,6 @@
  * ModuleEditorProps 仅将 definitionId/token 交给可选 SettingsSection/TemplatesSection，不预定义编辑 DTO。
  * 输入输出与副作用：只读展示，普通点击走工作台导航，修饰键和新标签保持浏览器行为；不保存 Token 或应用配置。
  */
-/**
- * 功能概述：检查区模块紧凑总览与独立详情页，展示内容直接取自 Inspection 的定义元数据。
- * 主要职责：moduleDetailPath/moduleDefinitionId 编解码稳定 ID；ModuleOverview 提供搜索和原生链接；
- * ModuleDetails 根据 Manifest 挂载逐模型请求页面或通用运行检查；请求详情独占内容区，技术元数据不叠加。
- * 领域 Surface 可声明隐藏不适用的通用配置、模板、Renderer 与诊断区，职责和输入输出仍保留。
- * ModulePage 处理不可用和未找到，模块与请求深链接共用稳定 ID 解码。
- * 代码库关系：DeveloperConsole 传入已校验的模块数据和当前路径；ModuleLink 使用 AppShell 导航守卫；
- * ModuleEditorProps 仅将 definitionId/token 交给可选 SettingsSection/TemplatesSection，不预定义编辑 DTO。
- * 输入输出与副作用：只读展示，普通点击走工作台导航，修饰键和新标签保持浏览器行为；不保存 Token 或应用配置。
- */
 import { ModuleTopology } from "./ModuleTopology.js";
 import { NativeMemoryStatus } from "./NativeMemoryStatus.js";
 import {
@@ -107,7 +97,7 @@ export interface ModuleEditorProps {
   readonly definitionId: string;
   readonly token: string;
 }
-export interface ModuleDetailSections {
+interface ModuleDetailSections {
   readonly DetailComponent?: ComponentType<InspectionDetailProps>;
   readonly revision?: number;
   readonly SettingsSection?: ComponentType<ModuleEditorProps>;
@@ -199,11 +189,7 @@ function ModuleGroup({
     </section>
   );
 }
-export function ModuleOverview({
-  modules,
-}: {
-  modules: readonly InspectionModule[];
-}) {
+function ModuleOverview({ modules }: { modules: readonly InspectionModule[] }) {
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"list" | "topology">("list");
   const current = modules;

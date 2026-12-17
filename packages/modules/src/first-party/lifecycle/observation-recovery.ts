@@ -17,6 +17,7 @@ import {
   defineInformationSelector,
   observationCapability,
   type InformationModuleHandlerContext,
+  type InformationSelectorLedger,
 } from "@kaguya/sdk";
 import { oneShotRequestedInformationKind } from "@kaguya/scheduler";
 import {
@@ -32,27 +33,33 @@ import {
 import { resolveObservationAddress } from "./observation-scene.js";
 import { scopeOf, observationSignals } from "./observation-state.js";
 
+async function* openOwnerPages(ledger: InformationSelectorLedger) {
+  let after: string | undefined;
+  for (;;) {
+    const page = await ledger.find({
+      kinds: [
+        oneShotRequestedInformationKind.kind,
+        turnCandidateInformationKind.kind,
+      ],
+      openOnly: true,
+      registrationOrder: true,
+      order: "asc",
+      limit: 1000,
+      ...(after ? { afterInformationId: after } : {}),
+    });
+    yield page;
+    if (page.length < 1000) return;
+    after = page.at(-1)!.informationId;
+  }
+}
+
 export const recoveryOwnersSelector = defineInformationSelector({
   selectorId: "agent.lifecycle.observation-owners",
   select: async ({ ledger }) => {
     const result: string[] = [];
-    let after: string | undefined;
-    for (;;) {
-      const page = await ledger.find({
-        kinds: [
-          oneShotRequestedInformationKind.kind,
-          turnCandidateInformationKind.kind,
-        ],
-        openOnly: true,
-        registrationOrder: true,
-        order: "asc",
-        limit: 1000,
-        ...(after ? { afterInformationId: after } : {}),
-      });
+    for await (const page of openOwnerPages(ledger))
       result.push(...page.map((a) => a.informationId));
-      if (page.length < 1000) return result;
-      after = page.at(-1)!.informationId;
-    }
+    return result;
   },
 });
 export const recoverySourcesSelector = defineInformationSelector({
@@ -126,19 +133,7 @@ export const recoverySourcesSelector = defineInformationSelector({
       }
     }
     // 开放任务必须完整扫描；截断不能成为“没有 owner”的证据。
-    let ownerAfter: string | undefined;
-    for (;;) {
-      const owners = await ledger.find({
-        kinds: [
-          oneShotRequestedInformationKind.kind,
-          turnCandidateInformationKind.kind,
-        ],
-        openOnly: true,
-        registrationOrder: true,
-        order: "asc",
-        limit: 1000,
-        ...(ownerAfter ? { afterInformationId: ownerAfter } : {}),
-      });
+    for await (const owners of openOwnerPages(ledger)) {
       for (const owner of owners) {
         selected.set(owner.informationId, owner);
         // 旧调度没有地址字段时，保留其显式来源链；不能按有碰撞的 scope 猜测归属。
@@ -150,8 +145,6 @@ export const recoverySourcesSelector = defineInformationSelector({
           return found;
         });
       }
-      if (owners.length < 1000) break;
-      ownerAfter = owners.at(-1)!.informationId;
     }
     return [...selected.keys()];
   },

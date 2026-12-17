@@ -15,7 +15,7 @@ export const inspectionDomains = {
   atom: "原始来源",
   environment: "桌面控制",
 } as const;
-export type InspectionDomain = keyof typeof inspectionDomains;
+type InspectionDomain = keyof typeof inspectionDomains;
 export interface InspectionLocation {
   domain: InspectionDomain;
   scope: string;
