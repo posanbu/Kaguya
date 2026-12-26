@@ -120,22 +120,60 @@ export function appendNativeMemoryToPrompt(
       ),
     };
   };
-  const bytes = () =>
-    Buffer.byteLength(
-      project().text + header + JSON.stringify(snapshot),
-      "utf8",
-    );
+  const bytes = (reserve = 4096) => {
+    const content = project().text + header + JSON.stringify(snapshot);
+    // 正文会再包一层原生消息，JSON 转义也占预算。给结构化输出说明和
+    // 步骤元数据预留与工具循环相同的空间。运行时仍校验完整请求。
+    if (prompt.kind === "message")
+      return (
+        Buffer.byteLength(JSON.stringify([{ role: "user", content }])) + reserve
+      );
+    return Buffer.byteLength(content);
+  };
   if (bytes() > 128_000) {
-    snapshot.budget.omittedNodeIds.push(
-      ...snapshot.recalled.map((r) => r.node.id),
-      ...(snapshot.personCandidates ?? []).map((p) => p.summary.id),
-    );
-    snapshot.recalled = [];
-    snapshot.personCandidates = [];
-    snapshot.budget.dynamicCharacters = (snapshot.pendingEvidence ?? []).reduce(
+    // 沿用冻结时的人物候选和召回顺序，按完整条目保留能放下的前缀。
+    // 省略记录、来源状态和动态字数也参与每次实际测量。
+    const { recalled, personCandidates = [], budget } = snapshot;
+    const pending = (snapshot.pendingEvidence ?? []).reduce(
       (n, e) => n + Array.from(e.text).length,
       0,
     );
+    const keep = (n: number) => {
+      snapshot.personCandidates = personCandidates.slice(0, n);
+      snapshot.recalled = recalled.slice(
+        0,
+        Math.max(0, n - personCandidates.length),
+      );
+      snapshot.budget = {
+        omittedNodeIds: [
+          ...budget.omittedNodeIds,
+          ...recalled.slice(snapshot.recalled.length).map((r) => r.node.id),
+          ...personCandidates.slice(n).map((p) => p.summary.id),
+        ],
+        dynamicCharacters:
+          pending +
+          snapshot.personCandidates.reduce(
+            (sum, p) => sum + Array.from(p.summary.content).length,
+            0,
+          ) +
+          snapshot.recalled.reduce(
+            (sum, r) => sum + Array.from(r.node.content).length,
+            0,
+          ),
+      };
+    };
+    let low = 0,
+      high =
+        prompt.kind === "message"
+          ? personCandidates.length + recalled.length
+          : 0;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      keep(mid);
+      if (bytes() <= 128_000) low = mid;
+      else high = mid - 1;
+    }
+    keep(low);
   }
   if (bytes() > 128_000) {
     const history = variables.find((v) => v.name === "global_context");
@@ -168,7 +206,8 @@ export function appendNativeMemoryToPrompt(
       0,
     );
   }
-  if (bytes() > 128_000)
+  // 预留空间只影响可选内容。若只剩固定项，交给实际请求预算作最后检查。
+  if (bytes(0) > 128_000)
     throw new Error("MEMORY_FIXED_CONTEXT_BUDGET_EXCEEDED");
   const content = JSON.stringify(snapshot);
   return {
