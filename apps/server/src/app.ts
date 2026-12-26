@@ -304,7 +304,13 @@ const aiConfigJsonSchema = closedObjectSchema(
     defaultProviderId: nonEmptyStringJsonSchema,
     modelTiers: closedObjectSchema(
       {
-        light: modelTierTargetJsonSchema,
+        light: {
+          ...modelTierTargetJsonSchema,
+          properties: {
+            ...modelTierTargetJsonSchema.properties,
+            groupModelId: nonEmptyStringJsonSchema,
+          },
+        },
         heavy: modelTierTargetJsonSchema,
       },
       ["light", "heavy"],

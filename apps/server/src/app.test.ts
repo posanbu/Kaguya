@@ -1484,14 +1484,16 @@ function readyProfileReplacement(
   };
 }
 
-it("round trips per-tier hard timeouts through HTTP validation and serialization", async () => {
+it("round trips group override and per-tier timeouts through HTTP validation and serialization", async () => {
   await withManagementApp(async (app) => {
     const payload = readyProfileReplacement("default", "light", "heavy");
+    payload.ai.providers[0]!.models.push("group");
     const ai = {
       ...payload.ai,
       modelTiers: {
         light: {
           ...payload.ai.modelTiers.light,
+          groupModelId: "group",
           generation: { timeoutMs: 1_001 },
         },
         heavy: {

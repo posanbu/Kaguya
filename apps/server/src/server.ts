@@ -33,6 +33,8 @@ import {
 import {
   createMessageCatalog,
   createMessageComposition,
+  GROUP_LIGHT_ROUTE,
+  type NativeTaskModelRoute,
   loadModulePlugins,
   type ModulePluginSnapshot,
   createMemoryCompositionOptions,
@@ -176,6 +178,7 @@ export async function startKaguyaServer(
       snapshot.pluginTree,
       snapshot.moduleConfigs,
       snapshot.profile.identity,
+      snapshot.profile.ai.modelTiers?.light.groupModelId !== undefined,
     ]);
   let config: ServerConfig;
   try {
@@ -598,6 +601,7 @@ export async function startKaguyaServer(
               memoryConfigFromModules(snapshot.moduleConfigs),
             ),
             moduleConfigs: nextPlugins.configs,
+            nativeTaskModels: createGroupLightModelRoutes(snapshot.profile),
             catalog: nextPlugins.catalog,
             pluginModelTasks: nextPlugins.modelTasks,
             agentIdentity: snapshot.profile.identity,
@@ -946,6 +950,31 @@ export function formatAccessUrl(
   return `Kaguya access URL: http://${host}:${config.port}/#gatewayToken=${encodeURIComponent(config.gatewayToken)}`;
 }
 
+/** 群聊接话判断沿用 Light 的服务商和生成选项，仅覆盖模型 ID。 */
+export function createGroupLightModelRoutes(
+  profile: UserConfigProfile,
+): NativeTaskModelRoute[] {
+  const tiers = profile.ai.modelTiers;
+  const groupModelId = tiers?.light.groupModelId;
+  if (!tiers || !groupModelId) return [];
+  const resolve = createRuntimeModelSelectionResolver({
+    ...profile,
+    ai: {
+      ...profile.ai,
+      modelTiers: {
+        ...tiers,
+        light: { ...tiers.light, modelId: groupModelId },
+      },
+    },
+  });
+  return [
+    {
+      ...GROUP_LIGHT_ROUTE,
+      resolve: () => resolve({ modelTier: "light" }),
+    },
+  ];
+}
+
 /** linux-tools.json 的显式 GUI 目标只为对应任务创建路由，不更改普通 Heavy tier。 */
 function createGuiModelRoutes(host: McpHost, profile: UserConfigProfile) {
   return serverGuiModelBindings(host).map((binding) => {
@@ -1104,6 +1133,7 @@ function createServerCatalog(
     undefined,
     enabled("plugin.qq-expression"),
     enabled("agent.continuity"),
+    profile.ai.modelTiers?.light.groupModelId !== undefined,
   );
 }
 
@@ -1148,7 +1178,10 @@ function createServerRuntime({
     ...withServerMcp(
       mcp,
       createMessageComposition(modelSelection(), {
-        nativeTaskModels: createGuiModelRoutes(mcp, profile),
+        nativeTaskModels: [
+          ...createGroupLightModelRoutes(profile),
+          ...createGuiModelRoutes(mcp, profile),
+        ],
         ...(config.nativeMemoryTools ? { nativeMemoryTools: true } : {}),
         pluginModelTasks: plugins.modelTasks,
         ...createMemoryCompositionOptions(

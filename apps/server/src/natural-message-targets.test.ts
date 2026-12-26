@@ -15,7 +15,10 @@
  * Light 仅获得同 adapter 群名候选与相关私聊，Heavy 不接收候选目录；所有账号、正文和凭据均为合成数据。
  */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createMessageComposition } from "@kaguya/composition";
+import {
+  createMessageComposition,
+  GROUP_LIGHT_ROUTE,
+} from "@kaguya/composition";
 import { createTestingDatabase } from "@kaguya/database/testing";
 import { createFirstPartyModuleConfigDefaults } from "@kaguya/modules";
 import {
@@ -44,6 +47,7 @@ async function fixture(
   outputs: unknown[],
   options: {
     memory?: boolean;
+    groupLight?: boolean;
     unavailable?: boolean;
     duplicate?: boolean;
     composer?: () => void;
@@ -109,15 +113,17 @@ async function fixture(
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     requests.push(request);
-    const pending =
-      request.model === "deepseek-light"
-        ? (outputs.shift() ?? silent)
-        : request.response_format?.type === "json_object"
-          ? { action: "message", text: "reply-body" }
-          : "reply-body";
+    const light =
+      request.model === "deepseek-light" ||
+      request.model === "deepseek-group-light";
+    const pending = light
+      ? (outputs.shift() ?? silent)
+      : request.response_format?.type === "json_object"
+        ? { action: "message", text: "reply-body" }
+        : "reply-body";
     const output =
       typeof pending === "function" ? await pending(request) : pending;
-    if (request.model !== "deepseek-light") options.composer?.();
+    if (!light) options.composer?.();
     if (output === "HTTP_FAILURE")
       return new Response("synthetic-provider-error", { status: 400 });
     return new Response(
@@ -148,21 +154,34 @@ async function fixture(
     apiKey: "synthetic",
     fetch,
   });
-  const composition = createMessageComposition(
-    ({ modelTier }) => ({
-      providerId: "deepseek",
-      modelId: `deepseek-${modelTier}`,
-      model: provider.chatModel(`deepseek-${modelTier}`),
-    }),
-    {
-      memoryEnabled: options.memory ?? false,
-      moduleConfigs: createFirstPartyModuleConfigDefaults("test").map((c) =>
-        c.definitionId === "memory.native" && options.memory
-          ? { ...c, enabled: true }
-          : c,
-      ),
-    },
-  );
+  const compose = (groupLight: boolean) =>
+    createMessageComposition(
+      ({ modelTier }) => ({
+        providerId: "deepseek",
+        modelId: `deepseek-${modelTier}`,
+        model: provider.chatModel(`deepseek-${modelTier}`),
+      }),
+      {
+        memoryEnabled: options.memory ?? false,
+        nativeTaskModels: groupLight
+          ? [
+              {
+                ...GROUP_LIGHT_ROUTE,
+                resolve: () => ({
+                  providerId: "deepseek",
+                  modelId: "deepseek-group-light",
+                  model: provider.chatModel("deepseek-group-light"),
+                }),
+              },
+            ]
+          : [],
+        moduleConfigs: createFirstPartyModuleConfigDefaults("test").map((c) =>
+          c.definitionId === "memory.native" && options.memory
+            ? { ...c, enabled: true }
+            : c,
+        ),
+      },
+    );
   const delivered = vi.fn(async (target: PlatformInboundMessage["target"]) => ({
     ok: true as const,
     adapterId: "test",
@@ -172,7 +191,8 @@ async function fixture(
     platformMessageId: `out-${requests.length}`,
   }));
   let core: RuntimeCapabilityContext["core"];
-  const start = async () => {
+  const start = async (groupLight = options.groupLight ?? false) => {
+    const composition = compose(groupLight);
     const runtime = new KaguyaRuntime({
       ...composition,
       outboundAllowlist: policy,
@@ -248,9 +268,9 @@ async function fixture(
     service: () => runtime.messageTargets!,
     core: () => core,
     submit: (m: PlatformInboundMessage) => runtime.submit(m),
-    restart: async () => {
+    restart: async (groupLight?: boolean) => {
       await runtime.close();
-      runtime = await start();
+      runtime = await start(groupLight);
     },
     setTime: (ms: number) => {
       now += ms;
@@ -284,6 +304,138 @@ function choose(kind: "group" | "private", relation: string) {
     };
   };
 }
+it.each([
+  {
+    source: "group",
+    text: "私聊我：会议三点开始",
+    decision: choose("private", "speaker"),
+    expected: "deepseek-group-light",
+    destination: "private",
+  },
+  {
+    source: "private",
+    text: "发到协作群：会议三点开始",
+    decision: choose("group", "mentioned"),
+    expected: "deepseek-light",
+    destination: "group",
+  },
+])(
+  "group override selects by $source source even when sending to $destination",
+  async ({ source, text, decision, expected, destination }) => {
+    const f = await fixture([decision], { groupLight: true });
+    await f.submit(
+      f.message("source-route", {
+        text,
+        ...(source === "private"
+          ? {
+              target: { kind: "private", userId: "speaker-account" },
+              mentions: [],
+            }
+          : {}),
+      }),
+    );
+    await f.settle();
+    expect(f.requests.map((r) => r.model)).toEqual([
+      expected,
+      "deepseek-heavy",
+    ]);
+    expect(f.delivered).toHaveBeenCalledTimes(1);
+    expect(f.delivered.mock.calls[0]![0].kind).toBe(destination);
+    const plan = (await f.atoms()).find(
+      (a) =>
+        a.kind === "core.model.task.requested" &&
+        a.payload.taskId === "agent.light.decide",
+    );
+    expect(plan?.payload.selectionPolicy).toEqual(
+      source === "group"
+        ? { tier: "light", routeId: "agent.router.group-light" }
+        : { tier: "light" },
+    );
+    expect(plan?.payload.resolvedModel).toMatchObject({ modelId: expected });
+  },
+);
+
+it("group override provider errors do not fall back to a second model", async () => {
+  const f = await fixture(["HTTP_FAILURE"], { groupLight: true });
+  await f.submit(f.message("no-fallback", { text: "普通问候", mentions: [] }));
+  await f.settle();
+  expect(f.requests.map((r) => r.model)).toEqual(["deepseek-group-light"]);
+  expect(f.delivered).not.toHaveBeenCalled();
+});
+
+it(
+  "group override leaves scheduled memory formation on the original Light model",
+  async () => {
+    const f = await fixture([silent, { nodes: [], edges: [] }], {
+      groupLight: true,
+      memory: true,
+    });
+    await f.submit(f.message("remember", { text: "上次说的活动定在周五" }));
+    await f.settle();
+    f.setTime(61_000);
+    await f.restart();
+    await vi.waitFor(
+      async () => {
+        const memory = (await f.atoms()).find(
+          (a) =>
+            a.kind === "core.model.task.requested" &&
+            a.payload.taskId === "memory.native.form",
+        );
+        expect(memory?.payload.selectionPolicy).toEqual({ tier: "light" });
+        expect(memory?.payload.resolvedModel).toMatchObject({
+          modelId: "deepseek-light",
+        });
+      },
+      { timeout: 8000, interval: 50 },
+    );
+    await f.settle();
+    expect(f.requests.map((r) => r.model)).toEqual([
+      "deepseek-group-light",
+      "deepseek-light",
+    ]);
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each([false, true])(
+  "group override replays a completed Light call once across restart (previously enabled %s)",
+  async (groupLight) => {
+    const f = await fixture([speak], { groupLight });
+    const core = f.core();
+    const commit = core.commitTerminal.bind(core);
+    let interrupted = false;
+    const hook = vi
+      .spyOn(core, "commitTerminal")
+      .mockImplementation((...args) => {
+        if (args[2].kind === "agent.light.decision.completed" && !interrupted) {
+          interrupted = true;
+          return Promise.reject(
+            new Error("synthetic decision write interruption"),
+          );
+        }
+        return commit(...args);
+      });
+    try {
+      await f.submit(f.message("restart", { text: "普通问候" }));
+      await vi.waitFor(() => expect(interrupted).toBe(true), {
+        timeout: 8000,
+        interval: 20,
+      });
+      f.setTime(10_000);
+      await f.restart(true);
+      await f.settle();
+      expect(f.requests.map((r) => r.model)).toEqual([
+        groupLight ? "deepseek-group-light" : "deepseek-light",
+        "deepseek-heavy",
+      ]);
+      expect(f.delivered).toHaveBeenCalledTimes(1);
+    } finally {
+      hook.mockRestore();
+    }
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
 it.each([
   ["当前群回复", speak, "source-group", "普通问候"],
   [

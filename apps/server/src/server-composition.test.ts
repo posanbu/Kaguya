@@ -65,6 +65,7 @@ import { createInspectionService } from "./inspection.js";
 import { situationViewSchema } from "@kaguya/schema";
 import type { ServerConfig } from "./config.js";
 import {
+  createGroupLightModelRoutes,
   createRuntimeModelSelectionResolver,
   formatAccessUrl,
   InformationRuntimeStartupError,
@@ -899,11 +900,33 @@ describe("unified server composition", () => {
     await server.close();
   }, 20_000);
 
-  it.each([false, true])(
-    "checks the database independently when AI is incomplete (database failure: %s)",
-    async (databaseFails) => {
+  it.each([
+    { databaseFails: false, invalidGroup: false },
+    { databaseFails: true, invalidGroup: false },
+    { databaseFails: false, invalidGroup: true },
+  ])(
+    "checks the database independently when AI is incomplete (database failure $databaseFails, invalid group override $invalidGroup)",
+    async ({ databaseFails, invalidGroup }) => {
       const root = tempWorkspaceRoot();
-      await bootstrapWithModules(root);
+      const manager = await bootstrapWithModules(root);
+      if (invalidGroup) {
+        const settings = readyProfileSettings("light", "heavy");
+        const modelTiers = settings.ai.modelTiers;
+        const invalid = {
+          ...settings,
+          ai: {
+            ...settings.ai,
+            modelTiers: {
+              ...modelTiers,
+              light: { ...modelTiers.light, groupModelId: "undeclared" },
+            },
+          },
+        };
+        await manager.replaceProfile(
+          manager.getSelectedProfileId(),
+          readyProfileReplacement("default", invalid),
+        );
+      }
       const webDistPath = join(root, "web");
       mkdirSync(webDistPath, { recursive: true });
       writeFileSync(join(webDistPath, "index.html"), "<main>Kaguya</main>");
@@ -1138,6 +1161,43 @@ describe("unified server composition", () => {
     const serialized = JSON.stringify(stream.logs());
     expect(serialized).toContain('"phase":"adapter_start"');
     expect(serialized).not.toContain("adapter-token-secret");
+  });
+
+  it("group override is optional, inherits Light settings and freezes the selected model", async () => {
+    const root = mkdtempSync(join(tmpdir(), "kaguya-group-light-"));
+    roots.push(root);
+    const manager = await bootstrapWithModules(root);
+    await manager.replaceProfile(
+      manager.getSelectedProfileId(),
+      readyProfileReplacement(
+        "default",
+        readyProfileSettings("default-light", "default-heavy"),
+      ),
+    );
+    const profile = await selectedProfile(manager);
+    expect(createGroupLightModelRoutes(profile)).toEqual([]);
+    const light = profile.ai.modelTiers!.light;
+    light.generation = { timeoutMs: 7_000, reasoning: "none" };
+    light.groupModelId = "group-model";
+    profile.ai.providers[0]!.models.push("group-model");
+    const [route] = createGroupLightModelRoutes(profile);
+    expect(route).toMatchObject({
+      definitionId: "agent.router",
+      taskId: "agent.light.decide",
+      tier: "light",
+      routeId: "agent.router.group-light",
+    });
+    const original = createRuntimeModelSelectionResolver(profile);
+    expect(original({ modelTier: "light" }).modelId).toBe("default-light");
+    expect(original({ modelTier: "heavy" }).modelId).toBe("default-heavy");
+    delete light.groupModelId;
+    expect(route!.resolve()).toMatchObject({
+      providerId: "provider-1",
+      modelId: "group-model",
+      model: { modelId: "group-model" },
+      generationOptions: original({ modelTier: "light" }).generationOptions,
+    });
+    expect(createGroupLightModelRoutes(profile)).toEqual([]);
   });
 
   it("creates a heavy/light resolver from frozen profile configuration", async () => {

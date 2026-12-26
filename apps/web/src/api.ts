@@ -184,7 +184,7 @@ interface ProfileModelTarget {
 }
 
 interface ProfileModelTiers {
-  readonly light: ProfileModelTarget;
+  readonly light: ProfileModelTarget & { readonly groupModelId?: string };
   readonly heavy: ProfileModelTarget;
 }
 
@@ -974,6 +974,9 @@ function isOptionalModelTiers(
 function isModelTiers(value: unknown): boolean {
   return (
     isRecord(value) &&
+    isRecord(value.light) &&
+    (value.light.groupModelId === undefined ||
+      typeof value.light.groupModelId === "string") &&
     isModelTierTarget(value.light) &&
     isModelTierTarget(value.heavy)
   );

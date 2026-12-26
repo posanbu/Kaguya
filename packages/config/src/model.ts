@@ -93,7 +93,9 @@ const modelTierTargetSchema = z.strictObject({
 });
 
 export const modelTiersSchema = z.strictObject({
-  light: modelTierTargetSchema,
+  light: modelTierTargetSchema.extend({
+    groupModelId: nonEmptyIdSchema.exactOptional(),
+  }),
   heavy: modelTierTargetSchema,
   vision: modelTierTargetSchema.optional(),
 });

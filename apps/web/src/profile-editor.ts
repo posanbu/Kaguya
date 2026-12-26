@@ -20,6 +20,7 @@ interface MutableProfile {
       light: {
         providerId: string;
         modelId: string;
+        groupModelId?: string;
         generation?: MutableGenerationOptions;
         recommendedDurationMs?: number;
       };
@@ -65,6 +66,7 @@ export interface ProfileEditorFields {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly lightModel: string;
+  readonly groupLightModel: string;
   readonly lightTimeoutSeconds: string;
   readonly heavyTimeoutSeconds: string;
   readonly heavyModel: string;
@@ -89,6 +91,7 @@ export function profileToEditorFields(
     apiKey: provider?.apiKey ?? "",
     lightModel:
       profile.ai.modelTiers?.light.modelId ?? provider?.models[0] ?? "",
+    groupLightModel: profile.ai.modelTiers?.light.groupModelId ?? "",
     heavyModel:
       profile.ai.modelTiers?.heavy.modelId ??
       provider?.models[1] ??
@@ -143,11 +146,15 @@ export function mergeProfileEditorFields(
   provider.baseUrl = fields.baseUrl;
   provider.apiKey = fields.apiKey;
   provider.models = [fields.lightModel, fields.heavyModel];
+  const groupModelId = fields.groupLightModel.trim();
+  if (groupModelId && !provider.models.includes(groupModelId))
+    provider.models.push(groupModelId);
   next.ai.defaultProviderId = provider.id;
   next.ai.modelTiers = {
     light: {
       providerId: provider.id,
       modelId: fields.lightModel,
+      ...(groupModelId ? { groupModelId } : {}),
       ...tierOptions(fields, "light"),
     },
     heavy: {
