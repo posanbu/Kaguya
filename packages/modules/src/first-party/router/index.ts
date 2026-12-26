@@ -127,6 +127,16 @@ const rawMemoryBarrierFailureDiagnostic = defineModuleDiagnostic({
   project: (payload) => ({ ...payload }),
 });
 
+function requiresTargetRouting(
+  action: z.infer<typeof lightDecisionInformationKind.payloadSchema>["action"],
+): boolean {
+  return (
+    action.action === "message" &&
+    action.target !== undefined &&
+    action.target.kind !== "current"
+  );
+}
+
 interface LightDispatch {
   readonly action: "message" | "wait" | "silent";
   readonly candidateInformationId: string;
@@ -1541,11 +1551,7 @@ function createRoutingModule(
               action = lightDecisionInformationKind.payloadSchema.parse(
                 winner.payload,
               ).action;
-              if (
-                action.action === "message" &&
-                action.target &&
-                action.target.kind !== "current"
-              ) {
+              if (requiresTargetRouting(action)) {
                 const routed = authorization?.route
                   ? await authorization.route(turn, winner)
                   : { status: "failed", reason: "target-unavailable" };
@@ -1569,6 +1575,9 @@ function createRoutingModule(
             delivery: "durable",
           },
           async (plan, context) => {
+            // 决策提交后此订阅可早于目标复核运行。两条路径不能争用同一个 claim 的意图。
+            const action = plan.payload.action;
+            if (requiresTargetRouting(action)) return;
             const state = await context.select(lightDispatchSelector);
             const turn = state.find(
               (atom) =>
@@ -1587,7 +1596,6 @@ function createRoutingModule(
                 atom.informationId === turn.payload.claimInformationId,
             );
             if (!candidate || !claim) return;
-            const action = plan.payload.action;
             const dispatch: LightDispatch = {
               action: action.action,
               candidateInformationId: candidate.informationId,

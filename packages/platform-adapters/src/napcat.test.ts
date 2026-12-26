@@ -423,6 +423,41 @@ describe("NapCat reachable directory", () => {
     ]);
     expect(snapshot.generation).toMatch(/:1$/u);
   });
+  it("uses only consistent group counts from the existing directory response", async () => {
+    const f = directoryClient();
+    const pending = f.client.listTargets();
+    f.respond([
+      { user_id: 1 },
+      [
+        {
+          group_id: 2,
+          group_name: "A",
+          member_count: 31,
+          max_member_count: 200,
+        },
+        {
+          group_id: 3,
+          group_name: "B",
+          member_count: 12,
+          max_member_count: 10,
+        },
+        { group_id: 4, group_name: "C", member_count: "not a number" },
+        { group_id: 5, group_name: "D", member_count: 2.5 },
+        { group_id: 6, group_name: "E", member_count: -1 },
+      ],
+      [{ user_id: 7, nickname: "Friend", member_count: 1 }],
+    ]);
+    const snapshot = await pending;
+    expect(snapshot.candidates.map((c) => c.groupSize)).toEqual([
+      { memberCount: 31, maxMemberCount: 200 },
+      { memberCount: 12 },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(f.transport.sent).toHaveLength(3);
+  });
   it("rejects incomplete and unsafe numeric responses", async () => {
     const f = directoryClient();
     const pending = f.client.listTargets();

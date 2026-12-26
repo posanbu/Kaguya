@@ -77,6 +77,7 @@ export const messageSourceSchema = z
         userId: nonBlankString,
         nickname: nonBlankString.optional(),
         card: nonBlankString.optional(),
+        groupRole: z.enum(["owner", "admin", "member"]).optional(),
         isSelf: z.boolean().optional(),
       })
       .strict()
@@ -99,7 +100,15 @@ export const messageSourceSchema = z
       .strict()
       .optional(),
   })
-  .strict() as any;
+  .strict()
+  .refine(
+    (source) =>
+      source.sender?.groupRole === undefined ||
+      (source.platform === "qq" &&
+        source.destination.kind === "group" &&
+        source.sender.userId === source.senderId),
+    { path: ["sender", "groupRole"], message: "Expected a QQ group sender" },
+  ) as any;
 
 export const contextReference = {
   required: true,

@@ -197,13 +197,23 @@ function selectNativeSegments(
             r.relation === "core:uses-context" && r.informationId === contextId,
         ),
     );
+    // 群规模和本轮角色是局部快照。历史续接仍可引用来源，不能把旧角色带到新场景。
+    const conversation = background?.payload.background;
+    const historical =
+      conversation &&
+      typeof conversation === "object" &&
+      !Array.isArray(conversation)
+        ? { ...conversation }
+        : undefined;
+    if (historical && "currentGroup" in historical)
+      delete historical.currentGroup;
     const outcome: NativeMessage = {
       role: "user",
       content: JSON.stringify({
         actionRecord: atom.informationId,
         occurredAt: atom.occurredAt,
         source: source?.payload.target ?? source?.payload.source ?? null,
-        conversation: background?.payload.background ?? null,
+        conversation: historical ?? null,
         evidenceRole: "historical-assistant-output-not-current-activity",
         status:
           payload.generationKind === "tool-calls"

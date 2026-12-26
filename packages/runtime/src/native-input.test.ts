@@ -208,6 +208,31 @@ it("does not assign a previous delivery to a silent continuation", () => {
   });
 });
 
+it("does not replay local group roles or counts into another observation", () => {
+  const atoms = segment("local");
+  atoms[1]!.payload = {
+    turn: { candidateInformationId: "local", contextInformationId: "ctx" },
+  };
+  const background = {
+    name: "讨论群",
+    currentGroup: {
+      size: { memberCount: 27 },
+      roles: [{ label: "person-1", role: "owner" }],
+    },
+  };
+  atoms.push({
+    informationId: "group-context",
+    kind: "agent.router.conversation.context.frozen",
+    occurredAt: "2026-10-22T03:04:00.000Z",
+    source: "test",
+    payload: { background },
+    references: [{ relation: "core:uses-context", informationId: "ctx" }],
+  });
+  const outcome = JSON.parse(String(assemble(atoms).at(-2)!.content));
+  expect(outcome.conversation).toEqual({ name: "讨论群" });
+  expect(background.currentGroup.roles).toHaveLength(1);
+});
+
 it("keeps historical assistant time and verified conversation source separate from current activity", () => {
   const atoms = segment("morning");
   atoms[0]!.occurredAt = "2026-10-22T03:04:00.000Z";

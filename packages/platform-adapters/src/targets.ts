@@ -10,6 +10,11 @@ export interface ReachableTarget {
   readonly platform: string;
   readonly destination: PlatformDestination;
   readonly name: string;
+  /** 目录快照中的群规模，仅供理解会话背景，不参与目标标识和权限判断。 */
+  readonly groupSize?: {
+    readonly memberCount: number;
+    readonly maxMemberCount?: number;
+  };
 }
 export interface TargetDirectorySnapshot {
   readonly generation: string;

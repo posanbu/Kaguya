@@ -56,12 +56,14 @@ async function fixture(
       platform: "qq",
       destination: { kind: "group" as const, groupId: "source-group" },
       name: "当前研究群",
+      groupSize: { memberCount: 43, maxMemberCount: 100 },
     },
     {
       adapterId: "test",
       platform: "qq",
       destination: { kind: "group" as const, groupId: "other-group" },
       name: "协作群",
+      groupSize: { memberCount: 17, maxMemberCount: 200 },
     },
     {
       adapterId: "test",
@@ -306,7 +308,14 @@ it.each([
   "%s 自动形成唯一意图与投递",
   async (_label, output, destination, text) => {
     const f = await fixture([output]);
-    const message = f.message("once", { text: String(text) });
+    const message = f.message("once", {
+      text: String(text),
+      sender: {
+        userId: "speaker-account",
+        nickname: "小明",
+        groupRole: "admin",
+      },
+    });
     await Promise.all([f.submit(message), f.submit(message)]);
     await f.settle();
     expect(f.delivered).toHaveBeenCalledTimes(1);
@@ -323,6 +332,10 @@ it.each([
     const plan = f.requests.find((r) => r.model === "deepseek-light")!;
     const p = projection(plan);
     expect(p.background.name).toBe("当前研究群");
+    expect(p.background.currentGroup).toEqual({
+      size: { memberCount: 43, maxMemberCount: 100 },
+      roles: [{ label: "person-1", role: "admin" }],
+    });
     expect(p.background.participants).toContainEqual(
       expect.objectContaining({
         name: "小明",
@@ -359,7 +372,15 @@ it.each([
     expect(JSON.stringify(composed.payload.prompt)).not.toContain(
       "other-group",
     );
-    if (destination !== "source-group") {
+    if (destination === "source-group") {
+      const prompt = composed.payload.prompt as unknown as CompiledPrompt;
+      const context = prompt.variables.find(
+        (v) => v.name === "conversation_background",
+      );
+      expect(JSON.parse(context!.content).currentGroup).toEqual(
+        p.background.currentGroup,
+      );
+    } else {
       expect(JSON.stringify(composed.payload.prompt)).not.toContain(
         "speaker-account",
       );
@@ -387,6 +408,14 @@ it.each([
       expect(JSON.parse(background.content)).toEqual({
         scope: saved.scope,
         name: saved.name,
+        ...(destination === "other-group"
+          ? {
+              targetGroup: {
+                name: "协作群",
+                size: { memberCount: 17, maxMemberCount: 200 },
+              },
+            }
+          : {}),
         participants: saved.participants.map(
           ({ label, name, relation, identityStatus }) => ({
             label,
@@ -430,6 +459,7 @@ it.each([
     (request: Record<string, any>) => {
       const p = projection(request);
       expect(p.background.scope).toBe("private");
+      expect(p.background).not.toHaveProperty("currentGroup");
       const target = p.resolution.targets.find(
         (t: any) => t.name === groupName,
       );
@@ -438,6 +468,7 @@ it.each([
         status: "resolved",
         relation: "available",
         reference: expect.any(String),
+        groupSize: { memberCount: 17, maxMemberCount: 200 },
       });
       expect(p.resolution.targets).toContainEqual(
         expect.objectContaining({ name: "科研设备采购群" }),
@@ -474,8 +505,85 @@ it.each([
   ]);
   const heavy = JSON.stringify(f.requests[1]);
   expect(heavy).toContain("问一下会议是否三点开始");
+  expect(heavy).toContain(groupName);
+  expect(heavy).toContain("targetGroup");
+  expect(heavy).not.toContain("other-group");
   expect(heavy).not.toContain("科研设备采购群");
 });
+
+it.each(["允许", "撤销"])(
+  "私聊指定群时，即使普通派发先消费决策也不回退私聊，复核结果为%s",
+  async (mode) => {
+    const f = await fixture([choose("group", "mentioned")]);
+    const service = f.service();
+    const route = service.route.bind(service);
+    const release = Promise.withResolvers<void>();
+    const held = vi
+      .spyOn(service, "route")
+      .mockImplementation(async (...args) => {
+        await release.promise;
+        return route(...args);
+      });
+    try {
+      await f.submit(
+        f.message("delayed-group-route", {
+          target: { kind: "private", userId: "speaker-account" },
+          mentions: [],
+        }),
+      );
+      // 等待普通订阅确认消费，精确复现目标目录复核较慢的顺序。
+      await vi.waitFor(
+        async () => {
+          expect(held).toHaveBeenCalledOnce();
+          const decision = held.mock.calls[0]![1];
+          const receipt = await f.database.sql.query<{ state: string }>(
+            "SELECT state FROM information_deliveries WHERE information_id=$1 AND subscription_id LIKE '%:agent.router.dispatch-light'",
+            [decision.informationId],
+          );
+          expect(receipt.rows).toEqual([{ state: "acked" }]);
+        },
+        { timeout: 8000, interval: 20 },
+      );
+      expect(
+        (await f.atoms()).filter(
+          (a) => a.kind === "agent.router.message.intent.requested",
+        ),
+      ).toHaveLength(0);
+      expect(f.requests).toHaveLength(1);
+      if (mode === "撤销") f.reconnect();
+    } finally {
+      release.resolve();
+      held.mockRestore();
+    }
+    await f.settle();
+    const graph = await f.atoms();
+    const intents = graph.filter(
+      (a) => a.kind === "agent.router.message.intent.requested",
+    );
+    if (mode === "撤销") {
+      expect(intents).toHaveLength(0);
+      expect(f.requests).toHaveLength(1);
+      expect(f.delivered).not.toHaveBeenCalled();
+      expect(
+        graph.find((a) => a.kind === "agent.router.turn.failed")?.payload
+          .reason,
+      ).toBe("target-unavailable");
+      return;
+    }
+    expect(intents).toHaveLength(1);
+    const authorization = graph.find(
+      (a) => a.kind === "agent.router.message.target.authorized",
+    )!;
+    expect(intents[0]!.references).toContainEqual({
+      relation: "agent:target-authorization",
+      informationId: authorization.informationId,
+    });
+    expect(f.delivered.mock.calls.map(([target]) => target)).toEqual([
+      { kind: "group", groupId: "other-group" },
+    ]);
+  },
+  sequentialWaitTestTimeoutMs,
+);
 
 it("群名推断不能绕过出站白名单", async () => {
   const f = await fixture([
@@ -488,6 +596,7 @@ it("群名推断不能绕过出站白名单", async () => {
         status: "unauthorized",
         reference: null,
       });
+      expect(target).not.toHaveProperty("groupSize");
       return {
         ...speak,
         target: { kind: "unresolved", reason: "unauthorized" },
@@ -716,11 +825,21 @@ it(
         "deepseek-heavy",
       ]);
       expect(f.delivered).toHaveBeenCalledTimes(1);
-      expect(
-        (await f.atoms()).filter(
-          (a) => a.kind === "agent.router.message.intent.requested",
-        ),
-      ).toHaveLength(1);
+      expect(f.delivered.mock.calls[0]![0]).toEqual({
+        kind: "group",
+        groupId: "other-group",
+      });
+      const graph = await f.atoms();
+      const intents = graph.filter(
+        (a) => a.kind === "agent.router.message.intent.requested",
+      );
+      expect(intents).toHaveLength(1);
+      expect(intents[0]!.references).toContainEqual({
+        relation: "agent:target-authorization",
+        informationId: graph.find(
+          (a) => a.kind === "agent.router.message.target.authorized",
+        )!.informationId,
+      });
     } finally {
       hook.mockRestore();
     }

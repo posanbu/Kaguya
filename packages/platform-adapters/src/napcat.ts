@@ -124,6 +124,7 @@ export class NapCatActionClient
     const candidates: ReachableTarget[] = [
       ...groups.map((value) => {
         const row = record(value);
+        const groupSize = readGroupSize(row);
         return {
           adapterId: this.options.adapterId,
           platform: "qq",
@@ -132,6 +133,7 @@ export class NapCatActionClient
             groupId: directoryId(row.group_id),
           },
           name: directoryName(row.group_name),
+          ...(groupSize ? { groupSize } : {}),
         };
       }),
       ...friends.map((value) => {
@@ -376,6 +378,21 @@ function directoryId(value: unknown): string {
     return String(value);
   if (typeof value === "string" && /^[1-9][0-9]*$/u.test(value)) return value;
   throw new Error("directory-unavailable");
+}
+function readGroupSize(
+  row: Record<string, unknown>,
+): ReachableTarget["groupSize"] {
+  const { member_count: count, max_member_count: limit } = row;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
+    return undefined;
+  return {
+    memberCount: count,
+    ...(typeof limit === "number" &&
+    Number.isSafeInteger(limit) &&
+    limit >= count
+      ? { maxMemberCount: limit }
+      : {}),
+  };
 }
 function directoryName(value: unknown): string {
   if (typeof value !== "string" || value.length > 1000)
