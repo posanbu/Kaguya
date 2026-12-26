@@ -1276,6 +1276,11 @@ export class KaguyaRuntime implements InformationIngress {
                 ? { nickname: input.sender.nickname }
                 : {}),
               ...(input.sender.card ? { card: input.sender.card } : {}),
+              ...(input.platform === "qq" &&
+              input.target.kind === "group" &&
+              input.sender.groupRole
+                ? { groupRole: input.sender.groupRole }
+                : {}),
               ...(input.selfId
                 ? { isSelf: input.sender.userId === input.selfId }
                 : {}),

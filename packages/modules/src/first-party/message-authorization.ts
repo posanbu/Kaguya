@@ -22,6 +22,12 @@ import {
 } from "./information-kinds.js";
 export { lightTargetSchema } from "@kaguya/agent-contracts";
 export type LightTarget = z.infer<typeof lightTargetSchema>;
+const groupSizeSchema = z
+  .object({
+    memberCount: z.number().int().positive(),
+    maxMemberCount: z.number().int().positive().exactOptional(),
+  })
+  .strict();
 export const conversationContextInformationKind = defineInformationKind({
   kind: "agent.router.conversation.context.frozen",
   displayName: "冻结会话上下文",
@@ -33,6 +39,20 @@ export const conversationContextInformationKind = defineInformationKind({
         .object({
           scope: z.enum(["group", "private", "web"]),
           name: z.string(),
+          currentGroup: z
+            .object({
+              size: groupSizeSchema.exactOptional(),
+              roles: z.array(
+                z
+                  .object({
+                    label: z.string(),
+                    role: z.enum(["owner", "admin", "member"]),
+                  })
+                  .strict(),
+              ),
+            })
+            .strict()
+            .exactOptional(),
           sourceConversations: z
             .array(
               z
@@ -74,6 +94,7 @@ export const conversationContextInformationKind = defineInformationKind({
               .object({
                 kind: z.enum(["group", "private"]),
                 name: z.string(),
+                groupSize: groupSizeSchema.exactOptional(),
                 relation: z.enum([
                   "current",
                   "speaker",

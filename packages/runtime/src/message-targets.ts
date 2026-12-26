@@ -75,7 +75,11 @@ interface FrozenRoutingTurn {
       senderId: string;
       replyTo?: { senderId?: string };
       selfId?: string;
-      sender?: { card?: string; nickname?: string };
+      sender?: {
+        card?: string;
+        nickname?: string;
+        groupRole?: "owner" | "admin" | "member";
+      };
       mentions?: ({ kind: "all" } | { kind: "user"; id: string })[];
     };
     identity: { status: string; personInformationId?: string };
@@ -95,6 +99,7 @@ interface Approval extends Candidate {
   confirmed: boolean;
   automatic?: boolean;
   conversationId?: InformationId;
+  targetReference?: string;
   confirming?: boolean;
   deliveryId?: InformationId;
 }
@@ -286,8 +291,17 @@ export class MessageTargetService implements MessageAuthorization {
       sourceConversations: [],
     };
     const accounts = new Map<string, string>();
+    const roles = new Map<string, "owner" | "admin" | "member">();
     for (const input of inputs) {
       const key = input.source.senderId;
+      // 已冻结的本轮事件可以给出角色，同一账号以后一次明确上报为准。
+      if (
+        source.platform === "qq" &&
+        source.destination.kind === "group" &&
+        targetKey(input.source) === targetKey(source) &&
+        input.source.sender?.groupRole
+      )
+        roles.set(key, input.source.sender.groupRole);
       if (accounts.has(key)) continue;
       const label = `person-${accounts.size + 1}`;
       accounts.set(key, label);
@@ -311,6 +325,13 @@ export class MessageTargetService implements MessageAuthorization {
         relation: key === source.senderId ? "speaker" : "participant",
       });
     }
+    if (roles.size)
+      background.currentGroup = {
+        roles: [...roles].map(([id, role]) => ({
+          label: accounts.get(id)!,
+          role,
+        })),
+      };
     for (const input of inputs) {
       const references = [
         ...(input.source.mentions ?? []).flatMap((m) =>
@@ -481,7 +502,14 @@ export class MessageTargetService implements MessageAuthorization {
             routes.clear();
             break;
           }
-          if (current) background.name = c.name.slice(0, 100);
+          if (current) {
+            background.name = c.name.slice(0, 100);
+            if (c.destination.kind === "group" && c.groupSize)
+              background.currentGroup = {
+                roles: background.currentGroup?.roles ?? [],
+                size: c.groupSize,
+              };
+          }
           const name = c.name.slice(0, 100);
           if (byMention && c.destination.kind === "private") {
             const accountId = c.destination.userId;
@@ -507,6 +535,11 @@ export class MessageTargetService implements MessageAuthorization {
           resolution.targets.push({
             kind: c.destination.kind,
             name,
+            ...(status === "resolved" &&
+            c.destination.kind === "group" &&
+            c.groupSize
+              ? { groupSize: c.groupSize }
+              : {}),
             relation: current
               ? "current"
               : speaker
@@ -639,6 +672,7 @@ export class MessageTargetService implements MessageAuthorization {
       confirmed: true,
       automatic: true,
       conversationId: conversation.informationId,
+      targetReference: action.target.reference,
     };
     this.#approvals.set(authorization.informationId, approval);
     const intent = await this.core.registerOnce(
@@ -1071,13 +1105,27 @@ export class MessageTargetService implements MessageAuthorization {
                 name: "background",
                 content: JSON.stringify(
                   (() => {
-                    const background =
+                    const { background, resolution } =
                       conversationContextInformationKind.payloadSchema.parse(
                         conversation.payload,
-                      ).background;
+                      );
+                    const group = resolution.targets.find(
+                      (item) =>
+                        item.kind === "group" &&
+                        item.status === "resolved" &&
+                        item.reference === approval.targetReference,
+                    );
                     return {
                       scope: background.scope,
                       name: background.name,
+                      ...(group
+                        ? {
+                            targetGroup: {
+                              name: group.name,
+                              size: group.groupSize,
+                            },
+                          }
+                        : {}),
                       participants: background.participants.map((p) => ({
                         label: p.label,
                         name: p.name,
