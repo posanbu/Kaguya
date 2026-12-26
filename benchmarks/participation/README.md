@@ -29,6 +29,29 @@ python3 benchmarks/participation/bench.py evaluate \
 
 原始日志、身份映射和输出保留在被 Git 忽略的 `.data/`。程序在 POSIX 创建 0700 输出目录、0600 文件；Windows 的访问控制由运行账户 ACL 管理。工具接收已正规化的稳定身份，真实数据导出方负责稳定伪名及身份映射的私有保存。
 
+## 按曾经发言的人回放群聊
+
+想研究一个人如何接话时，可以从有原生引用的真实发言往前看。先用同群可见的早期记录还原说话人和参与者间的互动，再把发言原文与接续节奏留作对照。这个任务已知谁会发言，只评估在这个位置怎么说。测量什么时候应该插话仍使用上面的参与预测流程。
+
+```bash
+python3 benchmarks/participation/bench.py quoted-replies \
+  --source .data/participation/events.jsonl \
+  --config .data/participation/config.json \
+  --output .data/participation/quoted
+
+python3 benchmarks/participation/bench.py preview \
+  --dataset .data/participation/quoted \
+  --output .data/participation/quoted-preview
+```
+
+输入沿用下方的 journal 和配置。只取 `targets` 指定的发言人在时间块内对同群另一账号的显式引用。登录账号发出的消息不作为回放的发言人。无法解析、跨群、自引及当时已被撤回的原消息会被排除，数量见清单。回放不为相邻消息猜测引用，也不为无人接话的片段生成标签。
+
+- `inputs.jsonl` 含发言人、最近 `recentMessages` 条记录、此前最多八条本人原话，以及此前和近期参与者之间最多四组引用往来。每个人的双向引用次数只统计发言前仍可见的消息，包括近期窗口。没有往来记录可能源于覆盖缺口，不能据此断言陌生。按接收序号截断，同一时刻也不会读到后面的消息。选择背景不依赖待预测的引用对象。
+- `references.jsonl` 单独保存实际发言、它引用的原消息 ID、原消息是否在近期窗口，以及距原消息和距上一条群消息各过了多久。原消息不在窗口时保留标志，不把答案指向的原话补进提示。`nextObserved` 记录同一发言人在首条之后 30 秒内、另一人发言之前、同一时间块内连续发出的消息。它可能转向其他话题。
+- 两个间隔均基于 `receivedAt`。`sourceToReplyCovered` 只检查从原消息到引用回复这一段。缺失覆盖时，间隔仅能描述已观察到的记录。接续列表为空也不能证明对方没有继续说话。用 `preview` 只读取输入，参与概率的 `evaluate` 不适用。
+
+原始 journal、背景、引用关系和输出仍属于私有数据。需在本地逐条核对脱敏、称呼一致性、引用关系和多媒体缺失情况。只更换账号 ID 不能保证匿名。工具本身不会上传片段或调用模型。建议按发言人、会话和时间块报告结果，并将未完成调用保留在总次数里。
+
 ## 输入协议
 
 协议为 `kaguya-participation/v1`，事件及配置的 `schemaVersion` 为 `1`。配置参见 `example-config.json`：
