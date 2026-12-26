@@ -44,20 +44,22 @@ def speaker_context(history: list[dict], speaker: str, size: int) -> dict:
     }
 
 
-def _next_messages(messages: list[dict], index: int, block_end: int) -> list[dict]:
-    """只记录观测到的连续发言，不推断同一话题，也不跨越分块边界。"""
+def _next_messages(messages: list[dict], index: int, block_end: int) -> tuple[list, list]:
+    """首个其他账号发言后只保留时序和来源，不将交错消息并入本人的连续发言。"""
     first = messages[index]
-    result = []
+    consecutive, interleaved = [], []
     for j in range(index + 1, len(messages)):
         event = messages[j]
         elapsed = event["_time"] - first["_time"]
-        if (event["senderId"] != first["senderId"] or event["_time"] >= block_end
-                or elapsed > 30 * SECOND):
+        if event["_time"] >= block_end or elapsed > 30 * SECOND:
             break
-        result.append({"recordId": event["recordId"], "afterFirstSeconds": elapsed / SECOND,
-                       "text": event["text"], "mediaTypes": event["mediaTypes"],
-                       "replyTo": event["replyTo"]})
-    return result
+        timing = {"recordId": event["recordId"], "afterFirstSeconds": elapsed / SECOND}
+        if interleaved or event["senderId"] != first["senderId"]:
+            interleaved.append({**timing, "senderId": event["senderId"]})
+        else:
+            consecutive.append({**timing, "text": event["text"], "mediaTypes": event["mediaTypes"],
+                                "replyTo": event["replyTo"]})
+    return consecutive, interleaved
 
 
 def prepare_quoted_replies(corpus: Corpus) -> tuple[list, list, dict]:
@@ -67,7 +69,8 @@ def prepare_quoted_replies(corpus: Corpus) -> tuple[list, list, dict]:
     for message in corpus.messages:
         groups[scope_key(message["scope"])].append(message)
     counts = Counter(samples=0, quoted=0, unknownReference=0, retractedSource=0,
-                     selfQuote=0, outsideBlocks=0, nextObserved=0, sourceOutsideRecent=0)
+                     selfQuote=0, outsideBlocks=0, nextObserved=0, resumedAfterOthers=0,
+                     sourceOutsideRecent=0)
     inputs, references = [], []
     for key, messages in groups.items():
         for i, reply in enumerate(messages):
@@ -98,7 +101,10 @@ def prepare_quoted_replies(corpus: Corpus) -> tuple[list, list, dict]:
             sample = {"scope": scope, "speaker": speaker, **context}
             sample_id = digest(encoded(sample))
             inputs.append({"id": sample_id, **sample})
-            following = _next_messages(messages, i, end)
+            following, interleaved = _next_messages(messages, i, end)
+            horizon = reply["_time"] + 30 * SECOND
+            followup_covered = (horizon < end and corpus.covered_point(scope, reply["_time"])
+                                and corpus.continuous_end(scope, reply["_time"], horizon) == horizon)
             in_recent = any(m["recordId"] == source["recordId"] for m in context["recentMessages"])
             start = timestamp(source["receivedAt"])
             covered = (corpus.covered_point(scope, start)
@@ -110,8 +116,10 @@ def prepare_quoted_replies(corpus: Corpus) -> tuple[list, list, dict]:
                 "afterSourceSeconds": (reply["_time"] - start) / SECOND,
                 "afterLastMessageSeconds": (reply["_time"] - timestamp(last["receivedAt"])) / SECOND,
                 "sourceToReplyCovered": covered, "nextObserved": following,
+                "interleavedObserved": interleaved, "followupWindowCovered": followup_covered,
             })
             counts["samples"] += 1
             counts["nextObserved"] += bool(following)
+            counts["resumedAfterOthers"] += any(m["senderId"] == speaker for m in interleaved)
             counts["sourceOutsideRecent"] += not in_recent
     return inputs, references, dict(counts)

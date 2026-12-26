@@ -83,6 +83,38 @@ class QuotedRepliesTests(unittest.TestCase):
         self.assertEqual([x["recordId"] for x in refs[0]["nextObserved"]], ["r4"])
         self.assertEqual([x["nextObserved"] for x in refs[1:]], [[], []])
         self.assertEqual(refs[-1]["split"], "dev")
+        self.assertEqual(refs[1]["interleavedObserved"], [])
+        self.assertEqual([x["recordId"] for x in refs[2]["interleavedObserved"]], ["r10", "r11"])
+        self.assertEqual(counts["resumedAfterOthers"], 1)
+
+    def test_interleaved_replies_stay_on_the_reference_side(self):
+        targets = [{"scope": scope(g), "userId": "a"} for g in ("group-a", "group-b")]
+        before = [event(1, 0, "b"), quote(2, 1, 1)]
+        events = before + [event(3, 1), event(4, 1, "c", text="unseen", senderName="later"),
+                           event(5, 2, "a", group="group-b"), event(6, 3, "b"),
+                           event(7, 31, "a", text="came-back"), event(8, 32), coverage()]
+        inputs, refs, counts = capture(events, targets=targets)
+        self.assertEqual(inputs, capture(before, targets=targets)[0])
+        ref = refs[0]
+        self.assertEqual([x["recordId"] for x in ref["nextObserved"]], ["r3"])
+        self.assertEqual(ref["interleavedObserved"], [
+            {"recordId": "r4", "senderId": "c", "afterFirstSeconds": 0},
+            {"recordId": "r6", "senderId": "b", "afterFirstSeconds": 2},
+            {"recordId": "r7", "senderId": "a", "afterFirstSeconds": 30},
+        ])
+        self.assertNotIn("unseen", str(ref))
+        self.assertTrue(ref["followupWindowCovered"])
+        self.assertEqual(counts["resumedAfterOthers"], 1)
+        self.assertEqual(counts["nextObserved"], 1)
+
+    def test_coverage_gap_and_split_cannot_establish_a_complete_followup_window(self):
+        events = [event(1, 0, "b"), quote(2, 3, 1), event(3, 4, "b"), event(4, 6),
+                  quote(5, 570, 1), event(6, 590, "c"), event(7, 600),
+                  coverage(), coverage(101, 10, 5, "gap")]
+        _, refs, counts = capture(events)
+        self.assertEqual([r["followupWindowCovered"] for r in refs], [False, False])
+        self.assertEqual([x["recordId"] for x in refs[1]["interleavedObserved"]], ["r6"])
+        self.assertEqual(counts["resumedAfterOthers"], 1)
 
     def test_files_are_separate_and_preview_never_opens_references(self):
         with tempfile.TemporaryDirectory() as temp, patch("socket.socket", side_effect=AssertionError("network")):
