@@ -115,6 +115,14 @@ export interface NativeTaskModelRoute {
   readonly tier: "light" | "heavy";
   readonly resolve: () => ReturnType<RuntimeModelSelectionResolver>;
 }
+/** 仅授权 Router 的群聊 Light 决策使用独立模型，模型看不到路由或凭据。 */
+export const GROUP_LIGHT_ROUTE = {
+  definitionId: "agent.router",
+  taskId: "agent.light.decide",
+  routeId: "agent.router.group-light",
+  tier: "light",
+} as const;
+
 export interface MessageCompositionOptions {
   /** 仅宿主配置，工具目录与授权不可从模型输出或 MCP annotations 推导。 */
   readonly nativeMemoryTools?: boolean;
@@ -167,6 +175,7 @@ export function createMessageCatalog(
   promptTemplates = loadFirstPartyPromptTemplates(),
   qqExpressionEnabled = false,
   continuityEnabled = false,
+  groupLightEnabled = false,
 ) {
   const agentIdentity = templateIdentity(
     promptTemplates,
@@ -192,6 +201,9 @@ export function createMessageCatalog(
     nativeMemoryTemplate: promptTemplates.nativeMemory,
     continuityTemplate: promptTemplates.continuity,
     continuityEnabled,
+    ...(groupLightEnabled
+      ? { groupLightRouteId: GROUP_LIGHT_ROUTE.routeId }
+      : {}),
     qqExpressionTemplates: promptTemplates.qqExpression,
     qqExpressionEnabled,
     agentIdentity,
@@ -221,6 +233,13 @@ export function createMessageComposition(
       ),
       options.moduleConfigs.some(
         (c) => c.definitionId === "agent.continuity" && c.enabled,
+      ),
+      options.nativeTaskModels?.some(
+        (route) =>
+          route.routeId === GROUP_LIGHT_ROUTE.routeId &&
+          route.definitionId === GROUP_LIGHT_ROUTE.definitionId &&
+          route.taskId === GROUP_LIGHT_ROUTE.taskId &&
+          route.tier === GROUP_LIGHT_ROUTE.tier,
       ),
     );
   const moduleConfigs = options.moduleConfigs.filter(

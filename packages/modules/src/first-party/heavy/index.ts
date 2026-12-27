@@ -207,7 +207,10 @@ export interface ModelTaskRequest<TOutput> {
   readonly sourceInformationId: string;
   readonly contextInformationId: string;
   readonly activation: ModuleActivationProvenance;
-  readonly selectionPolicy: { readonly tier: "light" | "heavy" };
+  readonly selectionPolicy: {
+    readonly tier: "light" | "heavy";
+    readonly routeId?: string;
+  };
   readonly prompt: CompiledPrompt;
   readonly contextAtoms: readonly DeepReadonly<InformationAtom>[];
   readonly nativeContinuation?: boolean;
@@ -263,7 +266,7 @@ export type ModelTaskCompletedInformationPayload = JsonObject & {
     readonly instanceId: string;
     readonly definitionId: string;
   };
-  readonly selectionPolicy: { readonly tier: "light" | "heavy" };
+  readonly selectionPolicy: ModelTaskRequest<unknown>["selectionPolicy"];
   readonly output: JsonValue;
 };
 

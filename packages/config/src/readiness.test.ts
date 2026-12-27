@@ -47,6 +47,46 @@ const defaultMetadata: UserConfigProfileMetadata = {
 };
 
 describe("inspectUserConfigProfile", () => {
+  it("group override must belong to the Light provider and is only allowed on Light", () => {
+    const profile = profileWith(
+      ["light", "other"].map((id) => ({
+        id,
+        type: "test",
+        enabled: true,
+        baseUrl: "https://models.example/v1",
+        apiKey: "placeholder-api-key",
+        models: [id],
+        settings: {},
+      })),
+    );
+    const tiers = profile.ai.modelTiers!;
+    tiers.light.groupModelId = "other";
+    expect(inspectUserConfigProfile(profile)).toMatchObject({
+      status: "invalid",
+      issues: expect.arrayContaining([
+        expect.objectContaining({ path: "ai.modelTiers.light.groupModelId" }),
+      ]),
+    });
+    profile.ai.providers[0]!.models.push("other");
+    expect(
+      inspectUserConfigProfile(userConfigProfileSchema.parse(profile)),
+    ).toEqual({ status: "ready" });
+    expect(
+      userConfigProfileSchema.safeParse({
+        ...profile,
+        ai: {
+          ...profile.ai,
+          modelTiers: {
+            ...tiers,
+            heavy: { ...tiers.heavy, groupModelId: "other" },
+          },
+        },
+      }).success,
+    ).toBe(false);
+    tiers.light.groupModelId = "  ";
+    expect(userConfigProfileSchema.safeParse(profile).success).toBe(false);
+  });
+
   it("surfaces existing-store readiness with metadata and selected profile id", () => {
     const readiness = withRegistryReadiness(
       [defaultMetadata],

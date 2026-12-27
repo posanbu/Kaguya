@@ -100,6 +100,8 @@ export function mapProfileProblem(
   if (problem.path === `ai.providers.${editableIndex}.baseUrl`)
     field = "baseUrl";
   if (problem.path === `ai.providers.${editableIndex}.apiKey`) field = "apiKey";
+  if (problem.path === "ai.modelTiers.light.groupModelId")
+    field = "groupLightModel";
   for (const tier of ["light", "heavy"] as const) {
     if (problem.path === `ai.modelTiers.${tier}.modelId`)
       field = `${tier}Model`;

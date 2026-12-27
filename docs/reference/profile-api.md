@@ -88,6 +88,7 @@ curl http://127.0.0.1:3000/api/v1/profiles \
       "light": {
         "providerId": "default-provider",
         "modelId": "model-light",
+        "groupModelId": "model-group",
         "generation": {
           "reasoning": "minimal"
         },
@@ -107,7 +108,7 @@ curl http://127.0.0.1:3000/api/v1/profiles \
         "enabled": true,
         "baseUrl": "https://model.example/v1",
         "apiKey": "test-only-placeholder",
-        "models": ["model-light", "model-heavy"],
+        "models": ["model-light", "model-heavy", "model-group"],
         "settings": {}
       }
     ]
@@ -119,6 +120,11 @@ curl http://127.0.0.1:3000/api/v1/profiles \
 ```
 
 :::
+
+`ai.modelTiers.light.groupModelId` 可省略。指定时必须是同一个 Light Provider 的
+`models` 列表中的非空模型 ID。仅当 `agent.light.decide` 处理群聊来源时启用，
+沿用 Light 的生成参数。该字段不适用于 Heavy 或视觉档位。完整替换 Profile 时
+省略此字段即可恢复默认模型。详见[只替换群聊接话判断](../guide/models#只替换群聊接话判断)。
 
 每个 tier 可选的 `generation` 使用与 provider 无关的稳定字段：
 `reasoning` 使用 AI SDK 的统一取值：

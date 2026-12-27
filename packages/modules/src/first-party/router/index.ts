@@ -153,6 +153,7 @@ interface LightDispatch {
 
 export interface CreateRouterModuleOptions {
   readonly continuityEnabled?: boolean;
+  readonly groupLightRouteId?: string;
   readonly modelTaskCapability: ModuleCapability<ModelTaskCapability>;
   readonly rawContextCapability: ModuleCapability<RawContextAccess>;
   readonly nativeMemoryCapability?: ModuleCapability<NativeMemoryAccess>;
@@ -1492,7 +1493,21 @@ function createRoutingModule(
                   sourceInformationId: sourceAtom.informationId,
                   contextInformationId: runtimeContextId,
                   activation,
-                  selectionPolicy: { tier: "light" },
+                  // 只看这轮冻结的来源。重放沿用已经入账的策略，避免配置切换改变请求。
+                  selectionPolicy: persisted
+                    ? z
+                        .strictObject({
+                          tier: z.literal("light"),
+                          routeId: z.string().min(1).exactOptional(),
+                        })
+                        .parse(persisted.payload.selectionPolicy)
+                    : {
+                        tier: "light",
+                        ...(turn.payload.isGroup === true &&
+                        options.groupLightRouteId
+                          ? { routeId: options.groupLightRouteId }
+                          : {}),
+                      },
                   prompt: persisted
                     ? (persisted.payload.prompt as unknown as CompiledPrompt)
                     : compileLightPrompt(

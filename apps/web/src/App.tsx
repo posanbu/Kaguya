@@ -1134,6 +1134,25 @@ function ModelTierEditor({
           />
         </ProfileField>
       </label>
+      {light ? (
+        <label className="field">
+          <span>群聊判断模型 ID（可选）</span>
+          <ProfileField name="groupLightModel">
+            <input
+              value={fields.groupLightModel}
+              list={modelListId}
+              onChange={(event) =>
+                onChange({ groupLightModel: event.target.value })
+              }
+              autoComplete="off"
+              placeholder="留空沿用轻量模型"
+            />
+          </ProfileField>
+          <small>
+            仅用于群聊来消息时的接话判断。沿用轻量模型的服务商和生成设置。
+          </small>
+        </label>
+      ) : null}
       <label
         className="setup-check thinking-toggle"
         title="关闭时向 AI SDK 传递 reasoning: none。"
