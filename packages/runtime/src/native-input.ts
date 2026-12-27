@@ -9,6 +9,7 @@ import {
   nativeResponseSchema,
   nativeMessagesSchema,
   type NativeMessage,
+  type NativeToolDeclaration,
   type DeepReadonly,
   type InformationAtom,
 } from "@kaguya/schema";
@@ -17,6 +18,27 @@ import type {
   NativeToolResultPlan,
   NativeArtifactReader,
 } from "./native-tool-results.js";
+
+/** 工具请求中除 messages 数组本身以外的 JSON 字节，供历史选择和派发共用。 */
+export function nativeEnvelopeBytes(
+  model: string,
+  tools: readonly DeepReadonly<NativeToolDeclaration>[],
+): number {
+  const envelope = {
+    model,
+    messages: [],
+    tools: tools.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.wireName,
+        description: tool.description,
+        parameters: tool.inputSchema,
+      },
+    })),
+    tool_choice: "auto",
+  };
+  return Buffer.byteLength(JSON.stringify(envelope)) - 2; // 去掉空数组 []
+}
 
 /** Keep each native response intact. No reasoning text is converted into user prose. */
 interface NativeInputOptions {

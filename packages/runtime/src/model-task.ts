@@ -9,7 +9,10 @@ import {
   type NativeToolResultPlan,
   type NativeArtifactReader,
 } from "./native-tool-results.js";
-import { assembleNativeInputWithArtifacts } from "./native-input.js";
+import {
+  assembleNativeInputWithArtifacts,
+  nativeEnvelopeBytes,
+} from "./native-input.js";
 import { InformationCore } from "@kaguya/engine";
 import { KaguyaLlmError, type KaguyaLlmClient } from "@kaguya/llm/client";
 import type { StructuredOutputPromptRenderer } from "@kaguya/llm";
@@ -380,7 +383,10 @@ export class ModelTaskClient implements ModelTaskCapability {
           taskId: task.taskId,
           instanceId: request.activation.instanceId,
           model: resolvedModel!,
-          maxBytes: request.nativeStep?.maxContextBytes ?? 128_000,
+          maxBytes: request.nativeStep
+            ? request.nativeStep.maxContextBytes -
+              nativeEnvelopeBytes(resolvedModel!.modelId, request.tools ?? [])
+            : 128_000,
         });
       } catch (error) {
         if (!(error instanceof Error)) throw error;
@@ -519,23 +525,17 @@ export class ModelTaskClient implements ModelTaskCapability {
           )
             throw new Error("Native deadline exhausted");
           if (
-            Buffer.byteLength(
-              JSON.stringify({
-                model: requested.payload.resolvedModel.modelId,
-                messages: requested.payload.messages ?? [
-                  { role: "user", content: prompt.text },
-                ],
-                tools: requested.payload.tools!.map((t) => ({
-                  type: "function",
-                  function: {
-                    name: t.wireName,
-                    description: t.description,
-                    parameters: t.inputSchema,
-                  },
-                })),
-                tool_choice: "auto",
-              }),
-            ) >
+            nativeEnvelopeBytes(
+              requested.payload.resolvedModel.modelId,
+              requested.payload.tools,
+            ) +
+              Buffer.byteLength(
+                JSON.stringify(
+                  requested.payload.messages ?? [
+                    { role: "user", content: prompt.text },
+                  ],
+                ),
+              ) >
             requested.payload.nativeStep.maxContextBytes +
               (requested.payload.mediaInputByteLength ?? 0)
           ) {

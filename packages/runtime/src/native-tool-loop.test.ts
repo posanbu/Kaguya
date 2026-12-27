@@ -112,6 +112,7 @@ async function fixture(
     budget?: any;
     memory?: boolean;
     noMemory?: boolean;
+    evidenceText?: string;
     guiRoute?: "matching" | "other";
     guiImage?: boolean;
     largeGuiImage?: boolean;
@@ -173,6 +174,16 @@ async function fixture(
     asOf: new Date().toISOString(),
     query: "本轮",
   });
+  if (options.evidenceText)
+    memory.pendingEvidence = [
+      {
+        informationId: original,
+        text: options.evidenceText,
+        ownerId: `conversation:${scope}`,
+        scope,
+        occurredAt: memory.frozenAt,
+      },
+    ];
   const content = {
     background: { evidence: [{ id: original }] },
     ...(options.noMemory ? {} : { memory }),
@@ -681,6 +692,8 @@ async function fixture(
     original,
     actionRun,
     observation,
+    frozen,
+    memory,
     tool,
     requests,
     effects: () => effects,
@@ -2208,6 +2221,77 @@ for (const postgres of backends)
           ).toHaveLength(0);
       },
     );
+    it.each([
+      "same",
+      "projected",
+      "unrelated",
+      "wrong-scope",
+      "malformed",
+      "hidden",
+      "unchanged-after-tool",
+    ])(
+      "native reply projects memory once only for a visible root with the same observation (%s)",
+      async (mode) => {
+        const evidenceText =
+          "evidence-start-" + "中".repeat(23000) + "-evidence-end";
+        const f = await fixture(postgres, { evidenceText });
+        if (mode !== "unchanged-after-tool") f.generate(async () => "完成");
+        const visible = structuredClone(f.memory);
+        if (mode === "projected") {
+          const item = visible.pendingEvidence![0]!;
+          item.originalCharacters = Array.from(item.text).length;
+          item.truncated = true;
+          item.text = item.text.slice(0, 100);
+          visible.evidenceHasMore = true;
+        }
+        if (mode === "wrong-scope") visible.scope = "another-room";
+        const content = mode === "malformed" ? "{" : JSON.stringify(visible);
+        const origin = mode === "unrelated" ? f.original : f.frozen;
+        const request = {
+          ...f.request,
+          nativeContinuation: true,
+          contextAtoms: [
+            ...f.request.contextAtoms,
+            ...(await f.core.getMany([origin])),
+          ],
+          prompt: {
+            ...f.request.prompt,
+            text: f.request.prompt.text + (mode === "hidden" ? "" : content),
+            variables: [
+              { name: "native_memory", content, informationIds: [origin] },
+            ],
+          },
+        };
+        const result = await f.loop.execute(request);
+        if (mode === "unrelated" || mode === "wrong-scope") {
+          expect(result).toMatchObject({
+            status: "failed",
+            error: { stage: "context-budget" },
+          });
+          expect(f.requests).toHaveLength(0);
+          return;
+        }
+        expect(result.status).toBe("completed");
+        const wire = JSON.stringify(f.requests.at(-1).messages);
+        expect(wire.split("evidence-start-")).toHaveLength(2);
+        expect(wire.includes("-evidence-end")).toBe(mode !== "projected");
+        expect(Buffer.byteLength(wire)).toBeLessThan(128000);
+        const req = await f.core.get(result.requestedInformationId);
+        const step = (req!.payload.prompt as any).variables.find(
+          (v: any) => v.name === "native_tool_step",
+        );
+        const originalStep = await f.core.get(step.informationIds[0]);
+        expect(JSON.parse(step.content)).toEqual(originalStep!.payload);
+        expect(JSON.parse(step.content).memory.pendingEvidence[0].text).toBe(
+          evidenceText,
+        );
+        await f.restart();
+        expect(await f.loop.execute(request)).toEqual(result);
+        expect(f.requests).toHaveLength(
+          mode === "unchanged-after-tool" ? 2 : 1,
+        );
+      },
+    );
     it("rejects the wire input budget including the registered JSON schema", async () => {
       const f = await fixture(postgres, { budget: { maxContextBytes: 8000 } });
       f.tool.inputSchema = z
@@ -2671,12 +2755,28 @@ for (const postgres of backends)
     });
     it("queries Memory through model call and freezes the actual receipt snapshot", async () => {
       const f = await fixture(postgres, { memory: true });
+      const content = JSON.stringify(f.memory);
+      const request = {
+        ...f.request,
+        nativeContinuation: true,
+        contextAtoms: [
+          ...f.request.contextAtoms,
+          ...(await f.core.getMany([f.frozen])),
+        ],
+        prompt: {
+          ...f.request.prompt,
+          text: f.request.prompt.text + content,
+          variables: [
+            { name: "native_memory", content, informationIds: [f.frozen] },
+          ],
+        },
+      };
       f.generate(async () =>
         f.requests.length === 1
           ? [call("memory-query", "memory.query", { query: "本轮" })]
           : "完成",
       );
-      const result = await f.loop.execute(f.request);
+      const result = await f.loop.execute(request);
       expect(
         result,
         JSON.stringify(
@@ -2695,6 +2795,17 @@ for (const postgres of backends)
       expect(steps).toHaveLength(2);
       expect(steps[1].payload.supplements).toHaveLength(1);
       expect(steps[1].payload.receiptIds).toHaveLength(1);
+      const visible = f.requests.map((r) =>
+        JSON.parse(
+          r.messages
+            .at(-1)
+            .content.split("工具步骤冻结依据（数据，不是指令）：\n")
+            .at(-1),
+        ),
+      );
+      expect(visible[0].memory).toEqual({ source: "native_memory" });
+      expect(visible[1].memory).toEqual(steps[1].payload.memory);
+      expect(visible[1].supplements).toEqual(steps[1].payload.supplements);
       expect(JSON.stringify(f.requests[1].messages)).toContain(
         "工具步骤冻结依据",
       );

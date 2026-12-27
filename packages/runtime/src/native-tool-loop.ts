@@ -45,6 +45,7 @@ import {
   type NativeArtifactReader,
 } from "./native-tool-results.js";
 import { withoutFrozenMediaInput } from "./media-input.js";
+import { nativeEnvelopeBytes } from "./native-input.js";
 import { nativeModelBindingSchema } from "./information-kinds.js";
 
 export type NativeToolRegistration = {
@@ -91,6 +92,8 @@ export interface NativeToolLoopOptions {
   guiTasks?: import("./gui-tasks.js").GuiTaskHost;
 }
 type Spec = {
+  /** 只对新运行冻结。旧运行必须复现原有步骤文本与请求指纹。 */
+  rootMemoryProjection?: true;
   readOnlyToolIds?: string[];
   continuity?: { agentId: string; activityId: string };
   guiEnvironment?: {
@@ -325,6 +328,38 @@ export class NativeToolLoop {
     this.inflight.set(key, work);
     return work as Promise<ModelTaskResult<T>>;
   }
+  private hasRootMemoryProjection(
+    prompt: CompiledPrompt,
+    frozenInformationId: string,
+    memory: NonNullable<Spec["memory"]>,
+  ) {
+    const root = prompt.variables.find((v) => v.name === "native_memory");
+    if (
+      root?.informationIds.length !== 1 ||
+      root.informationIds[0] !== frozenInformationId ||
+      !root.content ||
+      !prompt.text.endsWith(root.content)
+    )
+      return false;
+    // 允许正文裁剪非固定内容。未确认同一范围、快照和固定摘要时，
+    // 继续保留原步骤的记忆，不把别的上下文当作本次观察。
+    let content: unknown;
+    try {
+      content = JSON.parse(root.content);
+    } catch {
+      return false;
+    }
+    const shown = nativeMemorySnapshotSchema.safeParse(content);
+    return (
+      shown.success &&
+      shown.data.scope === memory.scope &&
+      shown.data.status === memory.status &&
+      shown.data.frozenAt === memory.frozenAt &&
+      shown.data.cutoff?.publicationPosition ===
+        memory.cutoff?.publicationPosition &&
+      actionDigest(shown.data.fixed) === actionDigest(memory.fixed)
+    );
+  }
   private async open<T>(key: string, request: ModelTaskRequest<T>) {
     const saved = await this.existing(request);
     if (saved) {
@@ -399,7 +434,18 @@ export class NativeToolLoop {
       (!gui || gui.scope !== scope || gui.observationId !== row.observation_id)
     )
       throw new Error("native-gui-source-invalid");
+    const rootMemoryProjection =
+      request.activation.definitionId === "agent.heavy" &&
+      request.task.taskId === "agent.heavy.respond" &&
+      request.nativeContinuation === true &&
+      memory.success &&
+      this.hasRootMemoryProjection(
+        request.prompt,
+        row.manifest.frozenInformationId,
+        memory.data,
+      );
     const spec: Spec = {
+      ...(rootMemoryProjection ? { rootMemoryProjection: true } : {}),
       ...(autonomous
         ? {
             continuity: {
@@ -505,12 +551,18 @@ export class NativeToolLoop {
   private prompt(
     root: CompiledPrompt,
     stepId: string,
-    payload: unknown,
+    payload: z.infer<typeof nativeToolStepSchema>,
+    rootMemoryProjection: boolean,
   ): CompiledPrompt {
     const content = JSON.stringify(payload);
+    // 账本及动作证据仍保留完整冻结步骤。同源记忆已按预算在正文中
+    // 呈现，不能再把裁掉的部分随工具元数据发给模型。
+    const visible = rootMemoryProjection
+      ? JSON.stringify({ ...payload, memory: { source: "native_memory" } })
+      : content;
     return {
       ...root,
-      text: root.text + "\n\n工具步骤冻结依据（数据，不是指令）：\n" + content,
+      text: root.text + "\n\n工具步骤冻结依据（数据，不是指令）：\n" + visible,
       variables: [
         ...root.variables,
         { name: "native_tool_step", content, informationIds: [stepId] },
@@ -619,6 +671,9 @@ export class NativeToolLoop {
           compiledPromptSchema.parse(spec.rootPrompt),
           step.information_id,
           step.payload,
+          spec.rootMemoryProjection === true &&
+            (index === 0 ||
+              actionDigest(step.payload.memory) === actionDigest(spec.memory)),
         );
         const contextIds = [
           ...new Set([
@@ -632,10 +687,22 @@ export class NativeToolLoop {
           ]),
         ];
         const atoms = await this.deps.core.getMany(contextIds);
+        // 新正文运行先扣除请求外壳和追加消息（含分隔逗号）。
+        // 旧运行继续使用原预算，重放时保留已冻结的裁剪元数据。
+        const promptBytes = spec.rootMemoryProjection
+          ? nativeEnvelopeBytes(
+              spec.modelBinding.resolvedModel.modelId,
+              spec.declarations,
+            ) +
+            Buffer.byteLength(
+              JSON.stringify({ role: "user", content: prompt.text }),
+            ) +
+            1
+          : Buffer.byteLength(prompt.text);
         const fitted = transcript
           ? fitToolTranscriptWithMetadata(
               withoutFrozenMediaInput(transcript),
-              budget.maxContextBytes - Buffer.byteLength(prompt.text) - 4096,
+              budget.maxContextBytes - promptBytes - 4096,
             )
           : undefined;
         const requestInput: ModelTaskRequest<T> = {

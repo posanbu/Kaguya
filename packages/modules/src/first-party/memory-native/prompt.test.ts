@@ -55,6 +55,64 @@ function frozen(memory: NativeMemorySnapshot) {
   });
 }
 describe("mandatory frozen Memory context", () => {
+  it("native reply keeps the leading complete recall items that fit and reports the rest", () => {
+    const recalled = ["初次遇见🧪", "后来的事", "尾部".repeat(22000)].map(
+      (content, i) => ({
+        node: {
+          ...snapshot.fixed[0]!,
+          id: "00000000-0000-4000-8000-00000000000" + (i + 2),
+          content,
+        },
+        traces: [],
+        truncated: false,
+      }),
+    );
+    const input = { ...snapshot, recalled };
+    const heavy = appendNativeMemoryToPrompt(
+      { ...prompt, kind: "message" },
+      [frozen(input)],
+      "turn",
+    );
+    const shown = JSON.parse(heavy.variables.at(-1)!.content);
+    expect(shown.recalled).toEqual(recalled.slice(0, 2));
+    expect(shown.budget).toEqual({
+      dynamicCharacters: Array.from("初次遇见🧪后来的事").length,
+      omittedNodeIds: [recalled[2]!.node.id],
+    });
+    expect(input.recalled).toHaveLength(3);
+  });
+
+  it("native reply budgets include escaping and leave space for the response schema", () => {
+    const body = '"'.repeat(54_000) + "中".repeat(2_000);
+    const source = {
+      informationId: "raw-source",
+      text: body,
+      ownerId: "person:ada",
+      scope: "one",
+      occurredAt: "2026-10-20T00:00:00Z",
+    };
+    const input = { ...snapshot, pendingEvidence: [source] };
+    const heavy = appendNativeMemoryToPrompt(
+      { ...prompt, kind: "message" },
+      [frozen(input)],
+      "turn",
+    );
+    const wire = JSON.stringify([{ role: "user", content: heavy.text }]);
+    expect(Buffer.byteLength(wire) + 4096).toBeLessThanOrEqual(128000);
+    expect(heavy.text).toContain("Ada 是长期合作伙伴");
+    const shown = JSON.parse(heavy.variables.at(-1)!.content);
+    expect(shown.pendingEvidence[0]).toMatchObject({
+      truncated: true,
+      originalCharacters: body.length,
+    });
+    expect(shown.pendingEvidence[0].text.length).toBeGreaterThan(0);
+    expect(input.pendingEvidence[0]!.text).toBe(body);
+    const light = appendNativeMemoryToPrompt(prompt, [frozen(input)], "turn");
+    expect(
+      JSON.parse(light.variables.at(-1)!.content).pendingEvidence[0].text,
+    ).toBe(body);
+  });
+
   it("injects an unrelated summary into custom templates and records the actual payload", () => {
     const result = appendNativeMemoryToPrompt(
       prompt,
