@@ -66,7 +66,6 @@ import {
 import {
   InformationCoreClosedError,
   InformationCoreNotStartedError,
-  InformationIdCollisionError,
   InvalidInformationIdError,
   InformationReferenceValidationError,
 } from "./information-errors.js";
@@ -566,12 +565,11 @@ export class InformationCore implements OneShotScheduleCorePort {
     return this.store.get(informationId);
   }
 
-  async scheduleOneShot(
+  private buildRequestedSchedule(
     input: OneShotScheduleRequest,
-  ): Promise<OneShotScheduleReceipt> {
-    const schedules = this.store.oneShotSchedules;
-    if (!schedules) throw new Error("One-shot scheduling is not configured");
-    const atom = await this.buildOneShotAtom(
+    additional: InformationReference[] = [],
+  ) {
+    return this.buildOneShotAtom(
       oneShotRequestedInformationKind,
       {
         operationKey: input.operationKey,
@@ -584,17 +582,25 @@ export class InformationCore implements OneShotScheduleCorePort {
           relation: "core:caused-by",
           informationId: input.sourceInformationId,
         },
+        ...additional,
         ...(input.references ?? []),
       ],
     );
+  }
+
+  async scheduleOneShot(
+    input: OneShotScheduleRequest,
+  ): Promise<OneShotScheduleReceipt> {
+    const schedules = this.store.oneShotSchedules;
+    if (!schedules) throw new Error("One-shot scheduling is not configured");
+    const atom = await this.buildRequestedSchedule(input);
     const guard = this.currentScheduleGuard();
-    const result = await schedules.create({
+    return await schedules.create({
       operationKey: input.operationKey,
       schedule: atom,
       dueAt: input.dueAt,
       ...(guard ? { guard } : {}),
     });
-    return result;
   }
 
   async replaceOneShot(
@@ -602,26 +608,12 @@ export class InformationCore implements OneShotScheduleCorePort {
   ): Promise<OneShotReplacementReceipt> {
     const schedules = this.store.oneShotSchedules;
     if (!schedules) throw new Error("One-shot scheduling is not configured");
-    const atom = await this.buildOneShotAtom(
-      oneShotRequestedInformationKind,
+    const atom = await this.buildRequestedSchedule(input, [
       {
-        operationKey: input.operationKey,
-        dueAt: input.dueAt,
-        input: input.input,
-        activation: { ...input.activation },
+        relation: "core:replaces",
+        informationId: input.previousScheduleInformationId,
       },
-      [
-        {
-          relation: "core:caused-by",
-          informationId: input.sourceInformationId,
-        },
-        {
-          relation: "core:replaces",
-          informationId: input.previousScheduleInformationId,
-        },
-        ...(input.references ?? []),
-      ],
-    );
+    ]);
     const superseded = await this.buildOneShotAtom(
       oneShotSupersededInformationKind,
       {},

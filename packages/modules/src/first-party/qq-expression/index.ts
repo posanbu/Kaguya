@@ -6,14 +6,6 @@
  * 所有模型失败、未知语义、跨群请求和额度不足均退回原正文；不主动发言、不改变投递授权。
  * Heavy 只在显式启用插件时产生草稿，插件保存 prepared 后仍由 Heavy 登记 assistant 并沿原链路发送。
  */
-/**
- * 功能概述：独立 QQ 表情插件，从真人上下文推断收藏表情的用法，并对草稿进行低频装饰。
- * collectionSelector 隔离群/适配器并限量选择上下文；收藏素材与学习结果独立持久化。
- * draftSelector 仅允许当前会话，候选和来源先冻结再调用模型。
- * finalSelector 恢复原草稿、冻结来源及近期输出；串行额度提交防止并发草稿连发表情。
- * 所有模型失败、未知语义、跨群请求和额度不足均退回原正文；不主动发言、不改变投递授权。
- * Heavy 只在显式启用插件时产生草稿，插件保存 prepared 后仍由 Heavy 登记 assistant 并沿原链路发送。
- */
 import { nativeMemoryCapability, memoryScope } from "@kaguya/memory";
 import { createHash } from "node:crypto";
 import {
@@ -375,6 +367,10 @@ export function createQqExpressionModule(
                       .map((a) => [a.informationId, a]),
                   ).values(),
                 ];
+                const references = sources.map((a) => ({
+                  relation: "core:uses-context" as const,
+                  informationId: a.informationId,
+                }));
                 asset ??= await context.registerOnce(
                   "qq-expression.asset",
                   assetId,
@@ -389,10 +385,7 @@ export function createQqExpressionModule(
                           ? media
                           : { kind: "sticker" as const, file: file! },
                     },
-                    references: sources.map((a) => ({
-                      relation: "core:uses-context",
-                      informationId: a.informationId,
-                    })),
+                    references,
                   },
                 );
                 await context.registerOnce(
@@ -405,10 +398,7 @@ export function createQqExpressionModule(
                       assetInformationId: asset.informationId,
                       sourceInformationId: atom.informationId,
                     },
-                    references: sources.map((a) => ({
-                      relation: "core:uses-context",
-                      informationId: a.informationId,
-                    })),
+                    references,
                   },
                 );
               });

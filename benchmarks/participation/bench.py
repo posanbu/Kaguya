@@ -3,6 +3,7 @@
 
 主要职责：prepare 命令读取版本化 journal/config 并分开写 inputs、labels、sources；
 memory-requests 只导出旧历史请求；prepare 可导入 native-memory.ts 的绑定响应。
+quoted-replies 从有明确引用的发言冻结说话人背景，真实引用、回复与间隔另存。
 preview 只读取输入及校验清单，不打开标签，写出完整候选请求；evaluate 验证清单
 后训练历史统计、选择 dev 阈值并报告 test。write_bundle 以独占目录防覆盖，
 verify_bundle 校验协议和工件哈希；main 是唯一命令入口。
@@ -22,6 +23,7 @@ from pathlib import Path
 from baseline import evaluate as evaluate_policy
 from core import PROTOCOL, digest, encoded, load_corpus, prepare_samples
 from memory_native import ADAPTER, NativeRequests, NativeSnapshots
+from quoted_replies import prepare_quoted_replies
 
 ROOT = Path(__file__).resolve().parent
 
@@ -58,12 +60,14 @@ def write_bundle(output: Path, files: dict[str, bytes], manifest: dict,
     return result
 
 
-def verify_bundle(folder: Path, required: tuple[str, ...]) -> dict:
+def verify_bundle(folder: Path, required: tuple[str, ...], *, participation_only: bool = False) -> dict:
     if (folder / "incomplete.json").exists():
         raise ValueError("bundle is incomplete")
     meta = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if meta["schema_version"] != 1 or meta["protocol"] != PROTOCOL:
         raise ValueError("unsupported bundle protocol")
+    if participation_only and meta["stage"] != "prepared":
+        raise ValueError("only prepared participation samples can evaluate participation probabilities")
     for name in required:
         if digest((folder / name).read_bytes()) != meta["artifacts"].get(name):
             raise ValueError(f"artifact hash mismatch: {name}")
@@ -100,18 +104,31 @@ def prepare(source: Path, config: Path, output: Path, native_memory: Path | None
                         "memory_responses_sha256": adapter.source_sha256 if adapter else None})
 
 
+def quoted_replies(source: Path, config: Path, output: Path) -> dict:
+    corpus, source_hash, config_hash = load_corpus(source, config)
+    inputs, references, counts = prepare_quoted_replies(corpus)
+    files = {"inputs.jsonl": jsonl(inputs), "references.jsonl": jsonl(references)}
+    return write_bundle(output, files, {
+        "stage": "quoted_replies", "data_kind": corpus.config["dataKind"],
+        "source_sha256": source_hash, "config_sha256": config_hash,
+        "dataset_sha256": digest(files["inputs.jsonl"] + files["references.jsonl"]),
+        "counts": counts, "network_requests": 0})
+
+
 def preview(dataset: Path, output: Path) -> dict:
     # 不读取 labels.jsonl 或 sources.jsonl，完整预览等于候选能够得到的全部输入。
     meta = verify_bundle(dataset, ("inputs.jsonl",))
     data = (dataset / "inputs.jsonl").read_bytes()
     return write_bundle(output, {"requests.jsonl": data}, {
-        "stage": "preview", "data_kind": meta["data_kind"], "source_sha256": meta["source_sha256"],
+        "stage": "preview", "input_stage": meta["stage"],
+        "data_kind": meta["data_kind"], "source_sha256": meta["source_sha256"],
         "dataset_sha256": meta["dataset_sha256"], "requests": meta["counts"]["samples"],
         "network_requests": 0})
 
 
 def evaluate(dataset: Path, output: Path) -> dict:
-    meta = verify_bundle(dataset, ("inputs.jsonl", "labels.jsonl", "config.json", "sources.jsonl"))
+    meta = verify_bundle(dataset, ("inputs.jsonl", "labels.jsonl", "config.json", "sources.jsonl"),
+                         participation_only=True)
     inputs, labels = (read_rows(dataset / name) for name in ("inputs.jsonl", "labels.jsonl"))
     config = json.loads((dataset / "config.json").read_text(encoding="utf-8"))
     summary, predictions, runtime = evaluate_policy(inputs, labels, config["minGroupSamples"])
@@ -130,7 +147,7 @@ def evaluate(dataset: Path, output: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kaguya offline participation benchmark (no network)")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "memory-requests"):
+    for name in ("prepare", "memory-requests", "quoted-replies"):
         prep = sub.add_parser(name)
         prep.add_argument("--source", type=Path, required=True)
         prep.add_argument("--config", type=Path, required=True)
@@ -147,6 +164,8 @@ def main() -> None:
             result = prepare(args.source, args.config, args.output, args.native_memory)
         elif args.command == "memory-requests":
             result = memory_requests(args.source, args.config, args.output)
+        elif args.command == "quoted-replies":
+            result = quoted_replies(args.source, args.config, args.output)
         else:
             result = {"preview": preview, "evaluate": evaluate}[args.command](args.dataset, args.output)
     except (ValueError, KeyError, TypeError, OSError) as error:

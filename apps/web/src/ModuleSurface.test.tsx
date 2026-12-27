@@ -4,12 +4,6 @@
  * 代码库关系：ModulePages 的回退行为仍由 ModulePages.test 覆盖；本文件聚焦 ModuleSurface 组件协议。
  * 输入输出与副作用：只做静态 React 渲染，无网络、数据库、剪贴板或人物写入。
  */
-/**
- * 功能概述：验证声明式模块 Surface 能把人物摘要、目录、详情关系与追溯动作渲染为可读界面。
- * 主要职责：使用已校验 DTO 替代网络请求，覆盖 Surface 分流后的主要内容和空关系说明。
- * 代码库关系：ModulePages 的回退行为仍由 ModulePages.test 覆盖；本文件聚焦 ModuleSurface 组件协议。
- * 输入输出与副作用：只做静态 React 渲染，无网络、数据库、剪贴板或人物写入。
- */
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { InspectionModule } from "@kaguya/schema";

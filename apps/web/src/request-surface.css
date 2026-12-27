@@ -164,7 +164,8 @@
 }
 .request-detail-tabs {
   display: flex;
-  gap: 28px;
+  flex-wrap: wrap;
+  gap: 8px 28px;
   margin-bottom: 32px;
   border-bottom: 1px solid var(--kaguya-line);
 }
@@ -392,10 +393,6 @@
 
 .request-detail {
   min-width: 0;
-}
-.request-detail-tabs {
-  flex-wrap: wrap;
-  gap: 8px 28px;
 }
 .request-trace {
   list-style: none;

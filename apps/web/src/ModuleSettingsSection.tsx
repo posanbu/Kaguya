@@ -1,8 +1,6 @@
 /**
- * 功能概述：模块详情页的全局 settings 表单，控件完全由模块字段元数据生成。
- * 主要职责：ModuleSettingsSection 读取实例；InstanceEditor 保留失败草稿并发送带 revision 的完整替换。
- * 代码库关系：通过 #152 的 section 插槽接收 definitionId/token；独立客户端复用共享响应 schema。
- * 输入输出与副作用：普通模块的设置与启停保存后提示显式应用；Memory/NapCat 保留重启提示；切换模块取消读取，不自动应用配置。
+ * 模块详情页的全局配置表单，按模块 `settingsSchema` 元数据动态渲染控件并携带 revision 并发保存。
+ * 由 `DeveloperConsole` 通过详情插槽注入，保存后按模块类型提示显式应用或重启，失败时保留草稿。
  */
 import "./module-editors.css";
 import { Button } from "./components/ui.js";
@@ -18,13 +16,8 @@ import {
   requestModuleSettings,
   ModuleSettingsRequestError,
 } from "./module-settings-api.js";
-import {
-  FEATURE_CHANGED_EVENT,
-  getFeatures,
-  putFeature,
-  type FeatureId,
-  type FeatureView,
-} from "./feature-api.js";
+import { FEATURE_CHANGED_EVENT, type FeatureId } from "./feature-api.js";
+import { useFeatureSwitch } from "./use-feature-switch.js";
 const MEMORY_FEATURES = new Set(["memory.native"]);
 export function ModuleSettingsSection(props: ModuleEditorProps) {
   return (
@@ -292,42 +285,15 @@ function MemoryModuleSwitch({
   id: FeatureId;
   dirty: boolean;
 }) {
-  const [view, setView] = useState<FeatureView>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    const refresh = () =>
-      void getFeatures(token).then(
-        (next) => {
-          if (live) setView(next);
-        },
-        () => {
-          if (live) setError("无法读取开关状态。");
-        },
-      );
-    refresh();
-    window.addEventListener(FEATURE_CHANGED_EVENT, refresh);
-    return () => {
-      live = false;
-      window.removeEventListener(FEATURE_CHANGED_EVENT, refresh);
-    };
-  }, [token]);
-  const feature = view?.features.find((item) => item.id === id);
-  const change = async (enabled: boolean) => {
-    if (!view || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      setView(await putFeature(token, id, enabled, view.revision));
-      window.dispatchEvent(new Event(FEATURE_CHANGED_EVENT));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "切换失败。");
-      void getFeatures(token).then(setView, () => undefined);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const {
+    busy,
+    change,
+    error,
+    feature: findFeature,
+  } = useFeatureSwitch(token, {
+    readError: "无法读取开关状态。",
+  });
+  const feature = findFeature(id);
   return (
     <div className="module-feature-switch">
       <label>
@@ -338,7 +304,7 @@ function MemoryModuleSwitch({
           disabled={
             !feature || busy || dirty || feature.blocker === "recovery_failed"
           }
-          onChange={(event) => void change(event.target.checked)}
+          onChange={(event) => void change(id, event.target.checked)}
         />
         启用此模块
       </label>

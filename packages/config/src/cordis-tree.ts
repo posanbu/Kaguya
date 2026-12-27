@@ -46,7 +46,7 @@ export type CordisPluginEntry = z.infer<typeof entrySchema>;
 export interface CordisPluginTree {
   readonly plugins: readonly CordisPluginEntry[];
 }
-export interface CordisModuleIdentity {
+interface CordisModuleIdentity {
   readonly instanceId: string;
   readonly definitionId: string;
   readonly enabled: boolean;

@@ -93,18 +93,18 @@ export class WebSocketJsonTransport implements JsonMessageTransport {
   }
 }
 
-export interface NapCatManagedAdapter {
+interface NapCatManagedAdapter {
   start(): Promise<void>;
   stop(): Promise<void>;
 }
 
-export interface NapCatConnection {
+interface NapCatConnection {
   readonly transport: JsonMessageTransport;
   readonly sender: PlatformOutboundTransport;
   readonly adapter: NapCatManagedAdapter;
 }
 
-export interface NapCatConnectionSupervisorOptions {
+interface NapCatConnectionSupervisorOptions {
   readonly adapterId: string;
   readonly reconnectMs: number;
   readonly createConnection: () => NapCatConnection;

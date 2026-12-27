@@ -8,16 +8,6 @@
  * 外部/附加实例直接来自已冻结树的 definitionId/settings，不需要维护默认实例列表或创建配置目录。
  * 输入输出与副作用：读写敏感 JSON；已有目录不自动补齐，格式或身份错误按配置校验失败处理。
  */
-/**
- * writeModuleInstanceConfig 仅替换已存在且身份匹配的实例，调用方负责共享锁和版本校验。
- * 功能概述：管理 modules/<instanceId>/config.json 的严格加载与首次初始化。
- * 主要职责：moduleInstanceConfigSchema 验证文件信封；loadModuleInstanceConfigs 仅在目录缺失时
- * 写入完整默认配置；configPath 和 assertUniqueDefaults 拒绝越界路径及重复实例。
- * 代码库关系：Server 传入 first-party Catalog 默认实例，模块 settings 由 Catalog 二次严格校验。
- * initialize=false 用于热应用状态检查，目录缺失时仅报错而不写默认值。
- * 外部/附加实例直接来自已冻结树的 definitionId/settings，不需要维护默认实例列表或创建配置目录。
- * 输入输出与副作用：读写敏感 JSON；已有目录不自动补齐，格式或身份错误按配置校验失败处理。
- */
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -48,9 +38,7 @@ export const moduleInstanceConfigSchema = z.strictObject({
   settings: jsonObjectSchema,
 });
 
-export type StoredModuleInstanceConfig = z.infer<
-  typeof moduleInstanceConfigSchema
->;
+type StoredModuleInstanceConfig = z.infer<typeof moduleInstanceConfigSchema>;
 export type ModuleInstanceConfig = StoredModuleInstanceConfig & {
   readonly enabled: boolean;
 };
@@ -130,29 +118,41 @@ export async function loadModuleInstanceConfigs(options: {
 
   const result: ModuleInstanceConfig[] = [];
   for (const expectedConfig of options.defaults) {
-    const path = configPath(modulesRoot, expectedConfig.instanceId);
-    let value: unknown;
-    try {
-      value = await readSensitiveJson(path);
-    } catch (error) {
-      throw error instanceof ConfigError && error.code !== "CONFIG_IO_ERROR"
-        ? error
-        : corrupt("Module configuration is missing or unreadable", error);
-    }
-    const parsed = moduleInstanceConfigSchema.safeParse(value);
-    if (
-      !parsed.success ||
-      parsed.data.instanceId !== expectedConfig.instanceId ||
-      parsed.data.definitionId !== expectedConfig.definitionId
-    ) {
-      throw corrupt("Module configuration failed validation");
-    }
+    const stored = await readStoredModuleInstanceConfig(
+      modulesRoot,
+      expectedConfig,
+    );
     result.push({
-      ...parsed.data,
-      enabled: moduleEnabled(tree, parsed.data.instanceId),
+      ...stored,
+      enabled: moduleEnabled(tree, stored.instanceId),
     });
   }
   return [...result, ...additional];
+}
+
+/** Internal migration reader; keeps the normal loader's identity and file checks. */
+export async function readStoredModuleInstanceConfig(
+  modulesRoot: string,
+  expected: Pick<ModuleInstanceConfig, "instanceId" | "definitionId">,
+): Promise<StoredModuleInstanceConfig> {
+  const path = configPath(modulesRoot, expected.instanceId);
+  let value: unknown;
+  try {
+    value = await readSensitiveJson(path);
+  } catch (error) {
+    throw error instanceof ConfigError && error.code !== "CONFIG_IO_ERROR"
+      ? error
+      : corrupt("Module configuration is missing or unreadable", error);
+  }
+  const parsed = moduleInstanceConfigSchema.safeParse(value);
+  if (
+    !parsed.success ||
+    parsed.data.instanceId !== expected.instanceId ||
+    parsed.data.definitionId !== expected.definitionId
+  ) {
+    throw corrupt("Module configuration failed validation");
+  }
+  return parsed.data;
 }
 
 /** 替换已存在且身份固定的实例；调用方必须持有配置写锁并完成 schema 与 revision 校验。 */

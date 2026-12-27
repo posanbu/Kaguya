@@ -1,11 +1,8 @@
 /** Memory 图读取端口与共享协议。版本发布由 NativeMemoryStore 负责。 */
-/** Memory 图读取端口与共享协议。版本发布由 NativeMemoryStore 负责。 */
 import type {
   MemoryNode,
-  MemoryNodeInput,
   MemoryNodeQuery,
   MemoryEdge,
-  MemoryEdgeInput,
   MemoryEdgeQuery,
   MemoryGraphQuery,
   MemoryGraphSnapshot,

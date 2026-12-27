@@ -217,14 +217,19 @@ export function InspectionPager({
   cursors,
   next,
   change,
+  buttonClass,
+  ariaLabel,
 }: {
   cursors: string[];
   next: string | null;
   change: (c: string[]) => void;
+  buttonClass?: string;
+  ariaLabel?: string;
 }) {
-  return (
-    <div className="developer-pager">
+  const controls = (
+    <>
       <Button
+        className={buttonClass}
         disabled={!cursors.length}
         onClick={() => change(cursors.slice(0, -1))}
       >
@@ -232,11 +237,19 @@ export function InspectionPager({
       </Button>
       <span>第 {cursors.length + 1} 页</span>
       <Button
+        className={buttonClass}
         disabled={!next}
         onClick={() => next && change([...cursors, next])}
       >
         下一页
       </Button>
-    </div>
+    </>
+  );
+  return ariaLabel ? (
+    <nav className="domain-pager" aria-label={ariaLabel}>
+      {controls}
+    </nav>
+  ) : (
+    <div className="developer-pager">{controls}</div>
   );
 }

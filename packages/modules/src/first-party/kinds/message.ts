@@ -21,6 +21,7 @@ import {
 } from "@kaguya/schema";
 import { defineInformationKind, defineModuleCapability } from "@kaguya/sdk";
 import {
+  contextReference,
   nonBlankString,
   messageSourceSchema,
   contentPreview,
@@ -89,11 +90,7 @@ export const inboundTextInformationKind = defineInformationKind({
     "平台适配器接收消息后保存的原始正文和来源；身份归一、心跳聚合与记忆写回据此处理同一条入站信息。",
   payloadSchema: inboundTextInformationPayloadSchema,
   references: {
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -130,11 +127,7 @@ export const messageIntentRequestedInformationKind = defineInformationKind({
         "agent.router.message.target.authorized",
       ],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: true,
@@ -190,11 +183,7 @@ export const heavyResponseSilentInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["core.model.task.completed", "core.schedule.one-shot.due"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": {
       required: true,
       multiple: false,
@@ -236,11 +225,7 @@ export const filterDecisionInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: [inboundTextInformationKind.kind],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -323,11 +308,7 @@ export const assistantTextInformationKind = defineInformationKind({
         "core.schedule.one-shot.due",
       ],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
@@ -356,11 +337,7 @@ export const authorizedAssistantOutputInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: [assistantTextInformationKind.kind],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: { enabled: false },
 });
@@ -400,11 +377,7 @@ export const deliveryRequestedInformationKind = defineInformationKind({
         "agent.heavy.message.content.confirmed",
       ],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:result": {
       required: false,
       multiple: false,
@@ -447,11 +420,7 @@ export const messageDraftInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["core.model.task.completed"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: { enabled: false },
 });
@@ -464,11 +433,7 @@ export const messagePreparedInformationKind = defineInformationKind({
   payloadSchema: assistantTextInformationKind.payloadSchema,
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: { enabled: false },
 });

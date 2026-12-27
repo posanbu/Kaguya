@@ -1,14 +1,5 @@
 import { featurePresentation } from "./feature-status.js";
-import { useRead } from "./use-read.js";
-/**
- * 功能概述：工作台概览展示基础设施状态，并提供 Memory 与 NapCat 的待重启开关。
- * 主要职责：Overview 读取安全接入快照和当前 Profile 的脱敏 Memory 存储摘要；
- * OverviewTile 用等尺寸图标、核心状态和紧凑元数据表达就绪度。
- * useRead 在重试、Token 变化及卸载时丢弃过期结果。
- * 代码库关系：App 挂载本页，复用 api.ts 安全 DTO 和 #144 基础组件与导航回调。
- * 输入输出与副作用：读取状态并在用户切换时提交版本校验请求；共享接入请求的
- * Runtime 与 Adapter 分开显示，读取失败不会推断为停机。
- */
+import { useFeatureSwitch } from "./use-feature-switch.js";
 /**
  * 功能概述：工作台概览展示基础设施状态，并提供 Memory 与 NapCat 的待重启开关。
  * 主要职责：Overview 读取安全接入快照和当前 Profile 的脱敏 Memory 存储摘要；
@@ -28,14 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAdapterStatus, type MemoryInfrastructureSummary } from "./api.js";
-import {
-  FEATURE_CHANGED_EVENT,
-  getFeatures,
-  putFeature,
-  type FeatureId,
-  type FeatureStatus,
-  type FeatureView,
-} from "./feature-api.js";
+import type { FeatureStatus } from "./feature-api.js";
 import { Button, Dialog, PageHeader, StatusBadge } from "./components/ui.js";
 import { ModelMetricsPanel } from "./ModelMetricsPanel.js";
 import { pollAdapterStatus, type AdapterStatus } from "./adapter-status.js";
@@ -73,7 +57,6 @@ function useAdapterRead(token: string) {
   }, [token]);
   return { ...state, retry: () => void poller.current?.refresh() };
 }
-const readFeatures = (token: string) => getFeatures(token);
 const labels: Record<string, string> = {
   ready: "可接收消息",
   runtime_unavailable: "消息入口不可用",
@@ -299,35 +282,13 @@ export function Overview({
   focusAdapters?: boolean;
 }) {
   const adapters = useAdapterRead(token);
-  const featureRead = useRead(token, readFeatures);
-  const [featureView, setFeatureView] = useState<FeatureView>();
-  const [featureBusy, setFeatureBusy] = useState<FeatureId>();
-  const [featureError, setFeatureError] = useState("");
-  useEffect(() => setFeatureView(featureRead.data), [featureRead.data]);
-  useEffect(() => {
-    const refresh = () => featureRead.retry();
-    window.addEventListener(FEATURE_CHANGED_EVENT, refresh);
-    return () => window.removeEventListener(FEATURE_CHANGED_EVENT, refresh);
-  }, [featureRead.retry]);
-  const feature = (id: FeatureId) =>
-    featureView?.features.find((item) => item.id === id);
-  const switchFeature = async (id: FeatureId, enabled: boolean) => {
-    if (!featureView || featureBusy) return;
-    setFeatureBusy(id);
-    setFeatureError("");
-    try {
-      setFeatureView(
-        await putFeature(token, id, enabled, featureView.revision),
-      );
-      adapters.retry();
-      window.dispatchEvent(new Event(FEATURE_CHANGED_EVENT));
-    } catch (error) {
-      setFeatureError(error instanceof Error ? error.message : "切换失败");
-      featureRead.retry();
-    } finally {
-      setFeatureBusy(undefined);
-    }
-  };
+  const {
+    read: featureRead,
+    feature,
+    change: switchFeature,
+    busy: featureBusy,
+    error: featureError,
+  } = useFeatureSwitch(token, { onChanged: adapters.retry });
   const runtime = adapters.data?.runtime;
   const adapterHeading = useRef<HTMLHeadingElement>(null);
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
@@ -459,7 +420,7 @@ export function Overview({
                 title={title}
                 icon={icon}
                 feature={feature(id)}
-                busy={featureBusy !== undefined}
+                busy={featureBusy}
                 failed={featureRead.error}
                 onSwitch={(enabled) => void switchFeature(id, enabled)}
                 onDetails={() =>
@@ -482,7 +443,7 @@ export function Overview({
             title="NapCat"
             icon={Cable}
             feature={feature("adapter.napcat")}
-            busy={featureBusy !== undefined}
+            busy={featureBusy}
             failed={featureRead.error}
             onSwitch={(enabled) =>
               void switchFeature("adapter.napcat", enabled)

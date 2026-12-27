@@ -6,7 +6,7 @@ import {
   type SituationRequestContext,
 } from "./situation-context.js";
 
-/** Requests are immutable. Fetch a selected request once, with a bounded in-memory cache. */
+/** 请求记录不可变；成功读取后在有界内存缓存中复用，读取失败时允许重新请求。 */
 export function useSituationContext(
   token: string,
   requestId: string | undefined,

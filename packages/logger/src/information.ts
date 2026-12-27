@@ -9,10 +9,7 @@
  * 失败时只向 emergency reporter 发送脱敏错误摘要；debug detail 与摘要共享原子身份。
  */
 import type { InformationAtom, JsonObject, JsonValue } from "@kaguya/schema";
-import type {
-  InformationKindDefinition,
-  InformationLogLevel,
-} from "@kaguya/sdk";
+import type { InformationKindDefinition } from "@kaguya/sdk";
 import type { Logger } from "pino";
 
 export const MAX_INFORMATION_CONTENT_CODE_POINTS = 168;
@@ -65,6 +62,16 @@ export function previewInformationContent(input: string): {
   };
 }
 
+function atomIdentity(atom: InformationAtom) {
+  return {
+    informationId: atom.informationId,
+    kind: atom.kind,
+    occurredAt: atom.occurredAt,
+    source: atom.source,
+    references: atom.references.map((reference) => ({ ...reference })),
+  };
+}
+
 export async function projectInformationAtomLog<P extends JsonObject>(
   logger: Logger,
   definition: InformationKindDefinition<string, P>,
@@ -102,11 +109,7 @@ export async function projectInformationAtomLog<P extends JsonObject>(
   try {
     logger[definition.log.level]({
       ...projection,
-      informationId: atom.informationId,
-      kind: atom.kind,
-      occurredAt: atom.occurredAt,
-      source: atom.source,
-      references: atom.references.map((reference) => ({ ...reference })),
+      ...atomIdentity(atom),
     });
   } catch {
     await reportProjectionError(emergencyReporter, {
@@ -144,11 +147,7 @@ export async function projectInformationAtomLog<P extends JsonObject>(
   try {
     logger.debug({
       ...detail,
-      informationId: atom.informationId,
-      kind: atom.kind,
-      occurredAt: atom.occurredAt,
-      source: atom.source,
-      references: atom.references.map((reference) => ({ ...reference })),
+      ...atomIdentity(atom),
       detail: true,
       sensitivity: definition.log.detail.sensitivity,
     });
@@ -215,12 +214,7 @@ function normalizeProjection(
     return undefined;
   }
 
-  const cloned = cloneJsonObject(projection, allowDetail);
-  if (cloned === undefined) {
-    return undefined;
-  }
-
-  return cloned;
+  return cloneJsonObject(projection, allowDetail);
 }
 
 function cloneJsonObject(

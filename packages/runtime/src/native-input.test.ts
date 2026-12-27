@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { InformationAtom, NativeMessage } from "@kaguya/schema";
-import { assembleNativeInput } from "./native-input.js";
+import { assembleNativeInput, nativeEnvelopeBytes } from "./native-input.js";
 
 const model = { providerId: "fixture", modelId: "model" };
 function segment(
@@ -69,6 +69,47 @@ const assemble = (
     model: resolvedModel,
     maxBytes,
   });
+it("reserves the serialized tool envelope before selecting optional history", () => {
+  const tools = [
+    {
+      id: "test.search",
+      version: "1",
+      wireName: "search",
+      description: '查询 "最近" 的消息',
+      inputSchema: { type: "object", description: "上下文\n🧪" },
+    },
+  ];
+  const id = 'model-"测试"';
+  const overhead = nativeEnvelopeBytes(id, tools);
+  const closed = segment("one");
+  const messages = assemble(closed);
+  const total = Buffer.byteLength(
+    JSON.stringify({
+      model: id,
+      messages,
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "search",
+            description: tools[0]!.description,
+            parameters: tools[0]!.inputSchema,
+          },
+        },
+      ],
+      tool_choice: "auto",
+    }),
+  );
+  expect(overhead + Buffer.byteLength(JSON.stringify(messages))).toBe(total);
+  // The open segment has a shorter status string. Both versions fit until
+  // the envelope is charged, then only the closed one can be left out.
+  const available = total - Math.floor(overhead / 2);
+  expect(assemble(closed, available)).toEqual(messages);
+  expect(assemble(closed, available - overhead)).toEqual(assemble([]));
+  expect(() =>
+    assemble(segment("one", "pending"), available - overhead),
+  ).toThrow("SITUATION_CONTEXT_BUDGET_EXCEEDED");
+});
 it("replays native silent output unchanged and keeps Light separate", () => {
   const atoms = segment("one");
   const output = assemble(atoms);
@@ -206,6 +247,31 @@ it("does not assign a previous delivery to a silent continuation", () => {
     actionRecord: "silent-step:result",
     status: "agent.heavy.response.silent",
   });
+});
+
+it("does not replay local group roles or counts into another observation", () => {
+  const atoms = segment("local");
+  atoms[1]!.payload = {
+    turn: { candidateInformationId: "local", contextInformationId: "ctx" },
+  };
+  const background = {
+    name: "讨论群",
+    currentGroup: {
+      size: { memberCount: 27 },
+      roles: [{ label: "person-1", role: "owner" }],
+    },
+  };
+  atoms.push({
+    informationId: "group-context",
+    kind: "agent.router.conversation.context.frozen",
+    occurredAt: "2026-10-22T03:04:00.000Z",
+    source: "test",
+    payload: { background },
+    references: [{ relation: "core:uses-context", informationId: "ctx" }],
+  });
+  const outcome = JSON.parse(String(assemble(atoms).at(-2)!.content));
+  expect(outcome.conversation).toEqual({ name: "讨论群" });
+  expect(background.currentGroup.roles).toHaveLength(1);
 });
 
 it("keeps historical assistant time and verified conversation source separate from current activity", () => {

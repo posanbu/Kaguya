@@ -1,3 +1,4 @@
+import { contextReference } from "./kinds/shared.js";
 import { z, jsonValueSchema } from "@kaguya/schema";
 import { defineInformationKind, defineInformationSelector } from "@kaguya/sdk";
 
@@ -29,11 +30,7 @@ export const situationFrozenInformationKind = defineInformationKind({
   log: { enabled: false },
   references: {
     "core:caused-by": { required: true, multiple: false },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
     "core:uses-context": { required: true, multiple: true },
   },
 });

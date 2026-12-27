@@ -9,6 +9,7 @@ import {
   nativeResponseSchema,
   nativeMessagesSchema,
   type NativeMessage,
+  type NativeToolDeclaration,
   type DeepReadonly,
   type InformationAtom,
 } from "@kaguya/schema";
@@ -17,6 +18,27 @@ import type {
   NativeToolResultPlan,
   NativeArtifactReader,
 } from "./native-tool-results.js";
+
+/** 工具请求中除 messages 数组本身以外的 JSON 字节，供历史选择和派发共用。 */
+export function nativeEnvelopeBytes(
+  model: string,
+  tools: readonly DeepReadonly<NativeToolDeclaration>[],
+): number {
+  const envelope = {
+    model,
+    messages: [],
+    tools: tools.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.wireName,
+        description: tool.description,
+        parameters: tool.inputSchema,
+      },
+    })),
+    tool_choice: "auto",
+  };
+  return Buffer.byteLength(JSON.stringify(envelope)) - 2; // 去掉空数组 []
+}
 
 /** Keep each native response intact. No reasoning text is converted into user prose. */
 interface NativeInputOptions {
@@ -197,13 +219,23 @@ function selectNativeSegments(
             r.relation === "core:uses-context" && r.informationId === contextId,
         ),
     );
+    // 群规模和本轮角色是局部快照。历史续接仍可引用来源，不能把旧角色带到新场景。
+    const conversation = background?.payload.background;
+    const historical =
+      conversation &&
+      typeof conversation === "object" &&
+      !Array.isArray(conversation)
+        ? { ...conversation }
+        : undefined;
+    if (historical && "currentGroup" in historical)
+      delete historical.currentGroup;
     const outcome: NativeMessage = {
       role: "user",
       content: JSON.stringify({
         actionRecord: atom.informationId,
         occurredAt: atom.occurredAt,
         source: source?.payload.target ?? source?.payload.source ?? null,
-        conversation: background?.payload.background ?? null,
+        conversation: historical ?? null,
         evidenceRole: "historical-assistant-output-not-current-activity",
         status:
           payload.generationKind === "tool-calls"

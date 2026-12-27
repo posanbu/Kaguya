@@ -124,6 +124,7 @@ export class NapCatActionClient
     const candidates: ReachableTarget[] = [
       ...groups.map((value) => {
         const row = record(value);
+        const groupSize = readGroupSize(row);
         return {
           adapterId: this.options.adapterId,
           platform: "qq",
@@ -132,6 +133,7 @@ export class NapCatActionClient
             groupId: directoryId(row.group_id),
           },
           name: directoryName(row.group_name),
+          ...(groupSize ? { groupSize } : {}),
         };
       }),
       ...friends.map((value) => {
@@ -178,14 +180,7 @@ export class NapCatActionClient
     const receipt = new Promise<PlatformDeliveryReceipt>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(echo);
-        resolve({
-          ok: false,
-          outcome: "unknown",
-          adapterId: this.options.adapterId,
-          platform: "qq",
-          target,
-          error: "NapCat action timed out",
-        });
+        resolve(this.unknownReceipt(target, "NapCat action timed out"));
       }, this.options.timeoutMs);
       this.pending.set(echo, { target, resolve, timer });
     });
@@ -243,28 +238,27 @@ export class NapCatActionClient
     }
 
     pending.resolve({
+      ...this.unknownReceipt(pending.target, extractError(body)),
+      raw: message,
+    });
+  }
+
+  private unknownReceipt(target: PlatformMessageTarget, error: string) {
+    return {
       ok: false,
       outcome: "unknown",
       adapterId: this.options.adapterId,
       platform: "qq",
-      target: pending.target,
-      error: extractError(body),
-      raw: message,
-    });
+      target,
+      error,
+    } as const;
   }
 
   private rejectAll(error: string): void {
     for (const [echo, pending] of this.pending) {
       this.pending.delete(echo);
       clearTimeout(pending.timer);
-      pending.resolve({
-        ok: false,
-        outcome: "unknown",
-        adapterId: this.options.adapterId,
-        platform: "qq",
-        target: pending.target,
-        error,
-      });
+      pending.resolve(this.unknownReceipt(pending.target, error));
     }
   }
 }
@@ -384,6 +378,21 @@ function directoryId(value: unknown): string {
     return String(value);
   if (typeof value === "string" && /^[1-9][0-9]*$/u.test(value)) return value;
   throw new Error("directory-unavailable");
+}
+function readGroupSize(
+  row: Record<string, unknown>,
+): ReachableTarget["groupSize"] {
+  const { member_count: count, max_member_count: limit } = row;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
+    return undefined;
+  return {
+    memberCount: count,
+    ...(typeof limit === "number" &&
+    Number.isSafeInteger(limit) &&
+    limit >= count
+      ? { maxMemberCount: limit }
+      : {}),
+  };
 }
 function directoryName(value: unknown): string {
   if (typeof value !== "string" || value.length > 1000)

@@ -1,7 +1,5 @@
 /** 注意力观察的主从记录视图；仅呈现唤醒状态、通知、Focus、水位和未读数量。 */
 import {
-  inspectionRecordPageSchema,
-  inspectionSurfaceEntitySchema,
   type InspectionModule,
   type InspectionSurfaceEntity,
   type ModuleInspectionSurfaceV1,
@@ -28,7 +26,7 @@ import {
   InspectionPager,
   type InspectionDetailProps,
 } from "./ModuleRuntimeSection.js";
-import { useInspection } from "./use-inspection.js";
+import { useRecordBrowser } from "./use-record-browser.js";
 import {
   gateContextStatus,
   gateDecision,
@@ -38,6 +36,7 @@ import {
   type GateDecision,
   type GateField,
 } from "./attention-gate.js";
+import "./record-directory.css";
 import "./gate-surface.css";
 import "./gate-trace.css";
 
@@ -135,20 +134,11 @@ export function GateSurface({
   for (const key of ["q", "status", "after", "before"] as const)
     if (filters[key]) query.set(key, filters[key]);
   if (cursors.length) query.set("cursor", cursors.at(-1)!);
-  const base = `modules/${encodeURIComponent(module.definitionId)}/surfaces/${encodeURIComponent(module.inspection!.surface!.id)}`;
-  const page = useInspection(
+  const { page, active, detail } = useRecordBrowser(
     token,
-    `${base}?${query}`,
-    inspectionRecordPageSchema,
-    revision + refresh,
-  );
-  const active =
-    page.data?.items.find((item) => item.entityId === selected)?.entityId ??
-    page.data?.items[0]?.entityId;
-  const detail = useInspection(
-    token,
-    active ? `${base}/entities/${encodeURIComponent(active)}` : undefined,
-    inspectionSurfaceEntitySchema,
+    module,
+    query,
+    selected,
     revision + refresh,
   );
 

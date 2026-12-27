@@ -213,6 +213,18 @@ function deriveConfigurationIssues(
         message: `${tier} must reference a model declared by its provider.`,
       });
     }
+    if (
+      tier === "light" &&
+      tiers.light.groupModelId !== undefined &&
+      !provider.models.includes(tiers.light.groupModelId)
+    ) {
+      issues.push({
+        id: "model-tier-group-model-invalid:light",
+        path: "ai.modelTiers.light.groupModelId",
+        message:
+          "Group decisions must reference a model declared by the Light provider.",
+      });
+    }
   }
 
   return issues;

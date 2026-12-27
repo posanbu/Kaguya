@@ -1,12 +1,6 @@
 /**
- * 功能概述：Memory 工作台，提供图检视、节点正文／metadata 编辑及有向关系管理。
- * 主要职责：维护有界筛选、游标、单节点邻域、选择与草稿；关系以方向／类型／节点的紧凑行展示。
- * 顶部按当前返回范围显示“回忆”数量；操作成功后重新读取真实快照。
- * 筛选区统一对齐搜索、标签和时间控件；时间范围按需展开，新建有向边的入口称为“新增连结”。
- * 节点新增／编辑与有向连结共用 Radix 模态弹层；编辑载入原数据，图上连线保留端点，关闭经过草稿保护并返回对应入口。
- * 代码库关系：App 在 /memory 挂载；Canvas 复用 react-force-graph 高亮示例，API 对接 PostgresMemoryGraphStore。
- * 输入输出与副作用：只在显式保存／删除时写数据库；失败保留草稿，过期读取取消，离开保护未保存输入。
- * inspect 查询进入正式领域历史并停止读取当前图；证明不可用时不以图正文回退。
+ * 记忆图工作台，支持按筛选条件与游标检视实时记忆节点和有向连结，并在弹层内完成显式新增、编辑与删除。
+ * 携带 `inspect` 查询参数时切入正式领域历史视图，不以当前图正文冒充历史证据。
  */
 import {
   useCallback,
@@ -14,6 +8,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { DomainInspection } from "./DomainInspection.js";
@@ -173,6 +168,10 @@ export function MemoryGraph({
   const creatingNode = editor?.kind === "node" && !editor.node;
   const editorOpen = !!editor;
   const locked = busy || loading || !!readError;
+  const closeEditor = () => {
+    setEditor(undefined);
+    setDirty(false);
+  };
   const open = (next?: Editor) => {
     if (!canLeave()) return;
     setEditor(next);
@@ -181,16 +180,14 @@ export function MemoryGraph({
   };
   const choose = (id: string, isEdge = false) => {
     if (!canLeave()) return;
-    setEditor(undefined);
-    setDirty(false);
+    closeEditor();
     setError("");
     setSelectedId(isEdge ? undefined : id);
     setEdgeId(isEdge ? id : undefined);
   };
   const changeQuery = (next: MemoryGraphQuery) => {
     if (!canLeave()) return false;
-    setEditor(undefined);
-    setDirty(false);
+    closeEditor();
     setQuery(next);
     setHistory([]);
     setError("");
@@ -220,42 +217,35 @@ export function MemoryGraph({
       setBusy(false);
     }
   };
+  const expectedEdgeVersions = () =>
+    Object.fromEntries(
+      (snapshot?.nodes ?? []).map((node) => [
+        node.id,
+        Number(node.metadata.revision),
+      ]),
+    );
+  const focusSavedNode = (id: string) => {
+    setQuery({ focusId: id, limit: 100 });
+    setHistory([]);
+    setFilters({ search: "", tags: "", from: "", before: "" });
+  };
   const saveNode = async (input: MemoryNodeInput) => {
     const succeeded = await perform(async () => {
       const saved = await saveMemoryNode(token, input);
-      setQuery({ focusId: saved.id, limit: 100 });
-      setHistory([]);
-      setFilters({ search: "", tags: "", from: "", before: "" });
+      focusSavedNode(saved.id);
       setSelectedId(saved.id);
       setEdgeId(undefined);
     }, "节点已保存。");
-    if (succeeded) {
-      setEditor(undefined);
-      setDirty(false);
-    }
+    if (succeeded) closeEditor();
   };
   const saveEdge = async (input: MemoryEdgeInput) => {
     const succeeded = await perform(async () => {
-      const saved = await saveMemoryEdge(
-        token,
-        input,
-        Object.fromEntries(
-          (snapshot?.nodes ?? []).map((n) => [
-            n.id,
-            Number(n.metadata.revision),
-          ]),
-        ),
-      );
-      setQuery({ focusId: saved.sourceId, limit: 100 });
-      setHistory([]);
-      setFilters({ search: "", tags: "", from: "", before: "" });
+      const saved = await saveMemoryEdge(token, input, expectedEdgeVersions());
+      focusSavedNode(saved.sourceId);
       setEdgeId(memoryEdgeId(saved));
       setSelectedId(undefined);
     }, "关系已保存。");
-    if (succeeded) {
-      setEditor(undefined);
-      setDirty(false);
-    }
+    if (succeeded) closeEditor();
   };
   const remove = async () => {
     if (!deletion) return;
@@ -266,16 +256,7 @@ export function MemoryGraph({
           setSelectedId(undefined);
           if (query.focusId === deletion.node.id) setQuery({ limit: 100 });
         } else {
-          await deleteMemoryEdge(
-            token,
-            deletion.edge,
-            Object.fromEntries(
-              (snapshot?.nodes ?? []).map((n) => [
-                n.id,
-                Number(n.metadata.revision),
-              ]),
-            ),
-          );
+          await deleteMemoryEdge(token, deletion.edge, expectedEdgeVersions());
           setEdgeId(undefined);
         }
       },
@@ -649,7 +630,7 @@ export function MemoryGraph({
                   <p className="memory-date">
                     {new Date(selected.metadata.occurredAt).toLocaleString()}
                   </p>
-                  <NativeMemoryDetails node={selected} token={token} />
+                  <NativeMemoryDetails node={selected} />
                   <pre className="memory-content">{selected.content}</pre>
                   <details>
                     <summary>完整 metadata 与 ID</summary>
@@ -901,6 +882,49 @@ function toLocalInput(iso: string) {
     .toISOString()
     .slice(0, 23);
 }
+function MemoryEditorForm({
+  title,
+  closeLabel,
+  saveLabel,
+  busy,
+  error,
+  onSubmit,
+  onCancel,
+  children,
+}: {
+  title: string;
+  closeLabel: string;
+  saveLabel: string;
+  busy: boolean;
+  error: string;
+  onSubmit: (event: FormEvent) => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <form className="memory-editor" onSubmit={onSubmit}>
+      <div className="memory-panel-heading">
+        <Dialog.Title asChild>
+          <h2>{title}</h2>
+        </Dialog.Title>
+        <Button disabled={busy} onClick={onCancel} aria-label={closeLabel}>
+          <X size={17} />
+        </Button>
+      </div>
+      {children}
+      {error && <FieldMessage tone="error">{error}</FieldMessage>}
+      <div className="memory-actions">
+        <Button type="submit" variant="primary" disabled={busy}>
+          {busy ? "正在保存…" : saveLabel}
+        </Button>
+        <Button disabled={busy} onClick={onCancel}>
+          取消
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function MemoryNodeEditor({
   node,
   contentRef,
@@ -987,15 +1011,15 @@ function MemoryNodeEditor({
     }
   };
   return (
-    <form className="memory-editor" onSubmit={submit}>
-      <div className="memory-panel-heading">
-        <Dialog.Title asChild>
-          <h2>{node ? "编辑记忆" : "新增记忆"}</h2>
-        </Dialog.Title>
-        <Button disabled={busy} onClick={onCancel} aria-label="关闭节点编辑">
-          <X size={17} />
-        </Button>
-      </div>
+    <MemoryEditorForm
+      title={node ? "编辑记忆" : "新增记忆"}
+      closeLabel="关闭节点编辑"
+      saveLabel="保存节点"
+      busy={busy}
+      error={error}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
       <label className="field">
         类型
         <select
@@ -1127,16 +1151,7 @@ function MemoryNodeEditor({
           />
         </label>
       </details>
-      {error && <FieldMessage tone="error">{error}</FieldMessage>}
-      <div className="memory-actions">
-        <Button type="submit" variant="primary" disabled={busy}>
-          {busy ? "正在保存…" : "保存节点"}
-        </Button>
-        <Button disabled={busy} onClick={onCancel}>
-          取消
-        </Button>
-      </div>
-    </form>
+    </MemoryEditorForm>
   );
 }
 
@@ -1198,15 +1213,15 @@ function MemoryEdgeEditor({
     }
   };
   return (
-    <form className="memory-editor" onSubmit={submit}>
-      <div className="memory-panel-heading">
-        <Dialog.Title asChild>
-          <h2>新增连结</h2>
-        </Dialog.Title>
-        <Button disabled={busy} onClick={onCancel} aria-label="关闭关系编辑">
-          <X size={17} />
-        </Button>
-      </div>
+    <MemoryEditorForm
+      title="新增连结"
+      closeLabel="关闭关系编辑"
+      saveLabel="保存连结"
+      busy={busy}
+      error={error}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
       <label className="field">
         起点
         <select
@@ -1285,26 +1300,11 @@ function MemoryEdgeEditor({
           />
         </label>
       </details>
-      {error && <FieldMessage tone="error">{error}</FieldMessage>}
-      <div className="memory-actions">
-        <Button type="submit" variant="primary" disabled={busy}>
-          {busy ? "正在保存…" : "保存连结"}
-        </Button>
-        <Button disabled={busy} onClick={onCancel}>
-          取消
-        </Button>
-      </div>
-    </form>
+    </MemoryEditorForm>
   );
 }
 
-function NativeMemoryDetails({
-  node,
-  token,
-}: {
-  node: MemoryNode;
-  token: string;
-}) {
+function NativeMemoryDetails({ node }: { node: MemoryNode }) {
   const navigate = useWorkbenchNavigate();
   return (
     <section aria-label="记忆层级与来源">

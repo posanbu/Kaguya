@@ -104,32 +104,41 @@ export const turnMessageContextSelector = defineInformationSelector({
       turn,
       intent,
     });
-    const requests = (
-      await ledger.related({
-        from: [sourceAtom.informationId],
-        relation: "core:caused-by",
-        direction: "incoming",
-        limit: 100,
-      })
-    ).filter(
-      (atom) =>
-        atom.kind === "core.model.task.requested" &&
-        atom.payload.taskId === "agent.heavy.respond",
+    const persistedIds = await persistedTaskContextIds(
+      ledger,
+      sourceAtom.informationId,
+      "agent.heavy.respond",
+      100,
     );
-    const persisted = (
-      await Promise.all(
-        requests.map((atom) => selectPersistedModelContext(ledger, atom)),
-      )
-    ).flat();
-    return [
-      ...new Set([
-        ...selected,
-        ...requests.map((atom) => atom.informationId),
-        ...persisted.map((atom) => atom.informationId),
-      ]),
-    ];
+    return [...new Set([...selected, ...persistedIds])];
   },
 });
+
+export async function persistedTaskContextIds(
+  ledger: InformationSelectorLedger,
+  sourceId: InformationId,
+  taskId: string,
+  limit: number,
+) {
+  const requests = (
+    await ledger.related({
+      from: [sourceId],
+      relation: "core:caused-by",
+      direction: "incoming",
+      limit,
+    })
+  ).filter(
+    (atom) =>
+      atom.kind === "core.model.task.requested" &&
+      atom.payload.taskId === taskId,
+  );
+  const persisted = (
+    await Promise.all(
+      requests.map((atom) => selectPersistedModelContext(ledger, atom)),
+    )
+  ).flat();
+  return [...requests, ...persisted].map((atom) => atom.informationId);
+}
 
 /**
  * Select the immutable context authorized by an already-resolved turn.
@@ -414,23 +423,6 @@ export function compileMessagePromptFromInformation(
   sourceInformationId: InformationId,
 ): CompiledPrompt {
   return compileMessagePrompt(templates, identity, atoms, sourceInformationId);
-}
-
-async function related(
-  context: InformationSelectorContext["ledger"],
-  from: InformationId,
-  relation: string,
-  direction: "outgoing" | "incoming",
-  kind: string,
-): Promise<readonly DeepReadonly<InformationAtom>[]> {
-  return (
-    await context.related({
-      from: [from],
-      relation,
-      direction,
-      limit: 10,
-    })
-  ).filter((atom) => atom.kind === kind);
 }
 
 async function assistantWasDelivered(

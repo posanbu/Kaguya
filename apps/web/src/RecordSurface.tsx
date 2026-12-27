@@ -5,8 +5,6 @@
  * 输入输出与副作用：只读查询；搜索改变时清空游标，刷新保留仍存在的选择，桌面切换记录后重置详情滚动，窄容器选择后聚焦详情；弹层关闭回到触发按钮。
  */
 import {
-  inspectionSurfaceEntitySchema,
-  inspectionRecordPageSchema,
   type InspectionModule,
   type InspectionSurfaceEntity,
   type ModuleInspectionSurfaceV1,
@@ -43,7 +41,8 @@ import {
   InspectionPager,
   type InspectionDetailProps,
 } from "./ModuleRuntimeSection.js";
-import { useInspection } from "./use-inspection.js";
+import { useRecordBrowser } from "./use-record-browser.js";
+import "./record-directory.css";
 import "./record-surface.css";
 type Browser = Extract<
   ModuleInspectionSurfaceV1["components"][number],
@@ -78,23 +77,14 @@ export function RecordSurface({
   const detailPane = useRef<HTMLElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const focusSelection = useRef(false);
-  const base = `modules/${encodeURIComponent(module.definitionId)}/surfaces/${encodeURIComponent(module.inspection!.surface!.id)}`;
   const params = new URLSearchParams({ limit: "12" });
   if (query) params.set("q", query);
   if (cursors.length) params.set("cursor", cursors.at(-1)!);
-  const page = useInspection(
+  const { page, active, detail } = useRecordBrowser(
     token,
-    `${base}?${params}`,
-    inspectionRecordPageSchema,
-    revision + refresh,
-  );
-  const active =
-    page.data?.items.find((item) => item.entityId === selected)?.entityId ??
-    page.data?.items[0]?.entityId;
-  const detail = useInspection(
-    token,
-    active ? `${base}/entities/${encodeURIComponent(active)}` : undefined,
-    inspectionSurfaceEntitySchema,
+    module,
+    params,
+    selected,
     revision + refresh,
   );
   const focusDetail = () => {

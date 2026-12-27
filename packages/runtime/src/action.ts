@@ -5,7 +5,13 @@
  * 代码库关系：宿主注入 PostgresActionStore、provider 和环境 broker 校验；SDK capability 供 Heavy/MCP 使用。
  * 输入输出与副作用：provider I/O 始终在 SQL 事务外；未知结果不重发，异常正文不进入持久错误。
  */
-import { type PostgresActionStore, type ActionClaim } from "@kaguya/database";
+import {
+  actionBasisDigest,
+  actionDigest,
+  actionExecutionDigest,
+  type PostgresActionStore,
+  type ActionClaim,
+} from "@kaguya/database";
 import {
   actionOutcomeSchema,
   type ActionAccess,
@@ -19,6 +25,18 @@ import {
 } from "@kaguya/sdk";
 import type { InformationCore } from "@kaguya/engine";
 import type { z } from "@kaguya/schema";
+
+export function actionAuthorizationBinding(intent: ActionIntent) {
+  return {
+    providerId: intent.providerId,
+    executor: intent.executor,
+    targetDigest: actionDigest(intent.target),
+    argumentsDigest: actionDigest(intent.arguments),
+    operationId: intent.operationId,
+    basisDigest: actionBasisDigest(intent),
+    executionDigest: actionExecutionDigest(intent),
+  };
+}
 
 const unknown = (reason: string): ActionOutcome => ({
   status: "unknown",

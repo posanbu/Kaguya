@@ -33,7 +33,7 @@ import {
 import { checkNavigationGuards } from "./navigation-guards.js";
 import { Button, Dialog } from "./ui.js";
 import "./workbench.css";
-export const workbenchRoutes = [
+const workbenchRoutes = [
   { path: "/", label: "概览", icon: House },
   { path: "/situation", label: "情境", icon: Compass },
   { path: "/messages", label: "消息", icon: MessagesSquare },

@@ -3,7 +3,7 @@
  * 拓扑测试覆盖方向与去重；阶段摘要不把缺失节点判定为失败，诊断导出不得夹带正文摘要。
  * 使用静态渲染检查语义和字段，浏览器视口布局由单独截图验证，无网络或平台副作用。
  */
-import { describe, it, expect } from "vitest";
+import { it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { InspectionModule, InspectionFlow } from "@kaguya/schema";
 import { moduleConnections, ModuleTopology } from "./ModuleTopology.js";

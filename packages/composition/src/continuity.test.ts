@@ -523,6 +523,7 @@ describe.each(backends)(
     );
     it("re-evaluates a corrected preference, rebases the pending plan and preserves its previous version", async () => {
       const db = await create();
+      const activityReviewIntervalMs = 12 * 60 * 60 * 1000;
       const scope =
         '["kaguya","internal","web","00000000-0000-4000-8000-000000000001"]';
       const light = createNativeScriptedModel(async () => {
@@ -628,7 +629,9 @@ describe.each(backends)(
           settings:
             c.definitionId === "agent.continuity"
               ? { autonomous: true }
-              : c.settings,
+              : c.definitionId === "memory.native"
+                ? { ...c.settings, activityReviewIntervalMs }
+                : c.settings,
         }),
       );
       const runtime = new KaguyaRuntime({
@@ -783,6 +786,22 @@ describe.each(backends)(
             ]),
           { timeout: 8000 },
         );
+        const formations = await db.information.find({
+          kinds: ["memory.native.formation.requested.v1"],
+          limit: 100,
+        });
+        const correctionRequests = formations.filter((request) =>
+          request.references.some(
+            (ref) =>
+              ref.relation === "core:uses-context" &&
+              ref.informationId === correctionId,
+          ),
+        );
+        expect(correctionRequests).toHaveLength(1);
+        expect(correctionRequests[0]!.payload).toMatchObject({
+          scope,
+          activityReviewIntervalMs,
+        });
         const seed = (
           await db.memoryGraph.native.readFixed({
             scope: "shared",

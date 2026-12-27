@@ -8,16 +8,6 @@
  * 代码库关系：SDK 校验声明，Host 投影给 Server；Server 按声明查询账本，Web 使用通用视图。
  * 输入输出与副作用：纯静态元数据，无 I/O、配置值或 UI 组件；历史记录只说明当时事实，不推断当前状态。
  */
-/**
- * 功能概述：第一方模块拥有的检查视图，定义门控机制、历史/数据分组和可读字段。
- * 记忆联想用 record-browser 按查询串起完成事实、排名候选和 canonical source；字段与文案均由本模块声明。
- * 注意力用 attention-gate 展示唤醒状态与 observe/defer 完成事实，只投影非语义信号、水位与 Focus 快照。
- * 在线心流与消息组织用 model-request-browser 按持久化模型请求浏览，完整 Prompt 与来源由独立详情承载。
- * 主要职责：firstPartyInspection 由各模块 Manifest 显式引用；view 将稳定字段路径与中文标题绑定。
- * arousalFields 由列表、详情和 SDK 校验复用；不查询或展示正文，也不补写历史条件。
- * 代码库关系：SDK 校验声明，Host 投影给 Server；Server 按声明查询账本，Web 使用通用视图。
- * 输入输出与副作用：纯静态元数据，无 I/O、配置值或 UI 组件；历史记录只说明当时事实，不推断当前状态。
- */
 import type { ModuleInspection } from "@kaguya/schema";
 const fields = (entries: Record<string, string>) =>
   Object.entries(entries).map(([path, label]) => ({ path, label }));
@@ -63,6 +53,29 @@ const arousalViewFields = {
   sleepStartedAt: "休眠开始时间",
   lastPeriodicWakeAt: "上次周期唤醒时间",
 };
+function requestSurface(
+  id: string,
+  title: string,
+  taskId: string,
+  mode: "light" | "heavy",
+): NonNullable<ModuleInspection["surface"]> {
+  return {
+    version: 1,
+    id,
+    title,
+    layout: { type: "sections", areas: ["requests"] },
+    components: [
+      {
+        id: "requests",
+        type: "model-request-browser",
+        area: "requests",
+        viewId: "model-requests",
+        taskId,
+        mode,
+      },
+    ],
+  };
+}
 const modelRequestsView = () =>
   view(
     "model-requests",
@@ -491,22 +504,12 @@ export const firstPartyInspection = {
         },
       ),
     ],
-    surface: {
-      version: 1,
-      id: "light-requests",
-      title: "Light 决策",
-      layout: { type: "sections", areas: ["requests"] },
-      components: [
-        {
-          id: "requests",
-          type: "model-request-browser",
-          area: "requests",
-          viewId: "model-requests",
-          taskId: "agent.light.decide",
-          mode: "light",
-        },
-      ],
-    },
+    surface: requestSurface(
+      "light-requests",
+      "Light 决策",
+      "agent.light.decide",
+      "light",
+    ),
   },
   "memory.native": {
     mechanism: [
@@ -562,21 +565,11 @@ export const firstPartyInspection = {
         },
       ),
     ],
-    surface: {
-      version: 1,
-      id: "heavy-requests",
-      title: "Heavy 正文生成",
-      layout: { type: "sections", areas: ["requests"] },
-      components: [
-        {
-          id: "requests",
-          type: "model-request-browser",
-          area: "requests",
-          viewId: "model-requests",
-          taskId: "agent.heavy.respond",
-          mode: "heavy",
-        },
-      ],
-    },
+    surface: requestSurface(
+      "heavy-requests",
+      "Heavy 正文生成",
+      "agent.heavy.respond",
+      "heavy",
+    ),
   },
 } satisfies Record<string, ModuleInspection>;

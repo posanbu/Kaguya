@@ -1,8 +1,6 @@
 /**
- * 功能概述：向原生工具提供按 step 冻结的 Memory 查询、精读、历史和有证据修订。
- * NativeMemoryTools 从宿主持久 step 解析 scope/owners/cutoff；模型只能提交查询及明确节点修订。
- * 发布与 W3 执行资格、选定回执身份、来源正规化同持 7149321，actor/proof/owner 均由宿主生成。
- * 每次工具输出单独持久化，重放保持同一个快照；不改变旧 observation、Memory epoch 或原始来源。
+ * 为原生工具循环提供按 step 冻结的 Memory 查询、精读、历史翻页与带证据修订接口。
+ * 修订发布时在共享锁（7149321）内复核行动执行资格，actor、proof 与 owner 均由宿主生成，重放保持同一输出快照。
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -27,7 +25,10 @@ import {
   readMemoryView,
   memoryUpper,
 } from "./native-memory-history.js";
-import { sourceProofOwners } from "./native-memory-proof.js";
+import {
+  referencedProofOwners,
+  sourceProofOwners,
+} from "./native-memory-proof.js";
 import { appendInformationAtom } from "./information-repository.js";
 import type { SqlDatabase, SqlTransaction } from "./driver.js";
 
@@ -107,7 +108,7 @@ export class NativeMemoryTools {
       cutoff: snapshot.cutoff,
       participants: snapshot.participants,
     };
-    return { step, snapshot, context, stepId: String(stepId) };
+    return { step, snapshot, context };
   }
   private async visible(
     tx: SqlTransaction,
@@ -137,16 +138,7 @@ export class NativeMemoryTools {
     const owners = new Set([
       ...nodes.map((n) => n.metadata.ownerId),
       ...proof.keys(),
-      ...nodes.flatMap((n) =>
-        [
-          ...(n.metadata.proofOwners ?? []),
-          ...(n.metadata.experience?.proofOwners ?? []),
-        ]
-          .filter((p) =>
-            p.sourceIds.some((s) => n.metadata.sourceIds.includes(s)),
-          )
-          .map((p) => p.ownerId),
-      ),
+      ...nodes.flatMap(referencedProofOwners),
     ]);
     const effects = await readMemoryInvalidations(
       tx,
@@ -290,16 +282,8 @@ export class NativeMemoryTools {
         if (!history) throw new Error("memory-receipt-dependency-missing");
         history.node.metadata.sourceIds.forEach((id) => dependencies.add(id));
         owners.add(history.node.metadata.ownerId);
-        for (const p of [
-          ...(history.node.metadata.proofOwners ?? []),
-          ...(history.node.metadata.experience?.proofOwners ?? []),
-        ])
-          if (
-            p.sourceIds.some((id) =>
-              history.node.metadata.sourceIds.includes(id),
-            )
-          )
-            owners.add(p.ownerId);
+        for (const owner of referencedProofOwners(history.node))
+          owners.add(owner);
       }
       const proof = await sourceProofOwners(tx, [...dependencies]);
       for (const owner of proof.keys()) owners.add(owner);

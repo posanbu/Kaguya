@@ -4,10 +4,7 @@
  * 代码库关系：仅使用模块处理器与内存账本替身，不调用外部模型。
  */
 import { describe, it, expect, vi } from "vitest";
-import {
-  nativeMemoryCapability,
-  type NativeMemoryAccess,
-} from "@kaguya/memory";
+import { nativeMemoryCapability } from "@kaguya/memory";
 import {
   nativeMemorySnapshotSchema,
   z,
@@ -28,7 +25,6 @@ import {
 import {
   memoryRecallRequested,
   memoryRecallCompleted,
-  appendRecallResult,
   recallHistory,
 } from "./recall.js";
 import {

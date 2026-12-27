@@ -80,15 +80,6 @@ export function sameScope(left: any, right: any): boolean {
   );
 }
 
-export function sameDeliveryScope(delivery: any, source: any): boolean {
-  return (
-    delivery?.ok === true &&
-    delivery?.platform === source?.platform &&
-    delivery?.adapterId === source?.adapterId &&
-    JSON.stringify(delivery?.target) === JSON.stringify(source?.destination)
-  );
-}
-
 export function identityTerminalFor(
   inboundInformationId: string,
   atoms: readonly DeepReadonly<InformationAtom>[],

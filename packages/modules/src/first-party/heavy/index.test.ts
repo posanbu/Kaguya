@@ -16,7 +16,6 @@ import {
 import { z } from "@kaguya/schema";
 import {
   assistantTextInformationKind,
-  authorizedAssistantOutputInformationKind,
   messageIntentRequestedInformationPayloadSchema,
 } from "../information-kinds.js";
 import { loadFirstPartyPromptTemplates } from "../../node/prompt-templates.js";
@@ -63,7 +62,6 @@ const activation = {
   definitionId: "agent.heavy",
 };
 async function setup(
-  expressionEnabled = false,
   promptOverrides: Partial<HeavyPromptTemplates> = {},
   authorization?: MessageAuthorization,
 ) {
@@ -144,7 +142,6 @@ describe("message composer", () => {
       "\n背景={{conversation_background}}\n复核={{conversation_background}}";
     const conversationLookup = vi.fn(async () => conversation);
     const s = await setup(
-      false,
       { conversationBackground },
       {
         prepare: async () => undefined,

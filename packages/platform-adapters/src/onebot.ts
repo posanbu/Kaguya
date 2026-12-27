@@ -154,7 +154,7 @@ export function normalizeOneBotMessageEvent(
       ? { replyTo: normalizedMessage.replyTo }
       : {}),
     target,
-    sender: senderFor(event.sender, userId),
+    sender: senderFor(event.sender, userId, messageType),
     raw: input as Record<string, unknown>,
   };
 }
@@ -438,14 +438,26 @@ function normalizeMention(value: unknown): PlatformMessageMention | undefined {
 
 function senderFor(
   sender: Record<string, unknown> | undefined,
-  fallbackUserId: string,
+  eventUserId: string,
+  messageType: "private" | "group",
 ): PlatformMessageSender {
+  // 群消息只采信当前发言人的元数据。转发和引用段不参与身份解析。
+  if (
+    messageType === "group" &&
+    sender?.user_id !== undefined &&
+    normalizeOptionalText(sender.user_id) !== eventUserId
+  )
+    return { userId: eventUserId };
+  const role = messageType === "group" ? sender?.role : undefined;
   const nickname = normalizeOptionalText(sender?.nickname);
   const card = normalizeOptionalText(sender?.card);
   return {
-    userId: normalizeOptionalId(sender?.user_id) ?? fallbackUserId,
+    userId: normalizeOptionalId(sender?.user_id) ?? eventUserId,
     ...(nickname === undefined ? {} : { nickname }),
     ...(card === undefined ? {} : { card }),
+    ...(role === "owner" || role === "admin" || role === "member"
+      ? { groupRole: role }
+      : {}),
   };
 }
 

@@ -6,6 +6,57 @@
 import { defineInformationSelector } from "@kaguya/sdk";
 import type { DeepReadonly, InformationAtom } from "@kaguya/schema";
 
+type History = readonly DeepReadonly<InformationAtom>[];
+
+function firstReferencing(
+  history: History,
+  kinds: readonly string[],
+  relation: string,
+  id: string | undefined,
+) {
+  return history.find(
+    (a) =>
+      kinds.includes(a.kind) &&
+      a.references.some(
+        (r) => r.relation === relation && r.informationId === id,
+      ),
+  );
+}
+
+export function recallEvidence(history: History, resultId: string) {
+  const recallRequest = firstReferencing(
+    history,
+    ["agent.heavy.recall.requested"],
+    "core:caused-by",
+    resultId,
+  );
+  const recallResult = firstReferencing(
+    history,
+    ["agent.heavy.recall.completed"],
+    "core:caused-by",
+    recallRequest?.informationId,
+  );
+  return { recallRequest, recallResult };
+}
+
+export function deliveryForResult(history: History, resultId: string) {
+  return history.find(
+    (a) =>
+      a.kind === "core.delivery.requested" &&
+      (a.payload.speech as { completedInformationId?: string } | undefined)
+        ?.completedInformationId === resultId,
+  );
+}
+
+export function deliveryReceipt(history: History, deliveryId: string) {
+  return firstReferencing(
+    history,
+    ["core.delivery.delivered", "core.delivery.failed"],
+    "core:status-of",
+    deliveryId,
+  );
+}
+
 /** Freeze the native history with the evidence, rather than reselecting it at dispatch. */
 export const situationHistorySelector = defineInformationSelector({
   selectorId: "agent.situation.native-history",
@@ -171,13 +222,14 @@ export const situationHistorySelector = defineInformationSelector({
     for (const atom of selected.values())
       if (atom.kind === "agent.situation.frozen")
         retained.add(atom.informationId);
+    const history = [...selected.values()];
     for (const [index, result] of completed.entries()) {
       const source = selected.get(String(result.payload.sourceInformationId));
       const candidateId = (
         source?.payload.turn as { candidateInformationId?: string } | undefined
       )?.candidateInformationId;
       if (!candidateId) continue;
-      const terminals = [...selected.values()].filter(
+      const terminals = history.filter(
         (a) =>
           a.payload.candidateInformationId === candidateId &&
           [
@@ -190,23 +242,9 @@ export const situationHistorySelector = defineInformationSelector({
           ].some((status) => a.kind === `agent.router.turn.${status}`),
       );
       const terminal = terminals[0];
-      const delivery = [...selected.values()].find(
-        (a) =>
-          a.kind === "core.delivery.requested" &&
-          (a.payload.speech as { completedInformationId?: string } | undefined)
-            ?.completedInformationId === result.informationId,
-      );
+      const delivery = deliveryForResult(history, result.informationId);
       const receipt = delivery
-        ? [...selected.values()].find(
-            (a) =>
-              (a.kind === "core.delivery.delivered" ||
-                a.kind === "core.delivery.failed") &&
-              a.references.some(
-                (r) =>
-                  r.relation === "core:status-of" &&
-                  r.informationId === delivery.informationId,
-              ),
-          )
+        ? deliveryReceipt(history, delivery.informationId)
         : selected.get(String(terminal?.payload.deliveryTerminalInformationId));
       const calls = new Set<string>();
       const native = result.payload.native as
@@ -217,7 +255,7 @@ export const situationHistorySelector = defineInformationSelector({
             if (part?.type === "tool-call") calls.add(part.toolCallId);
             if (part?.type === "tool-result") calls.delete(part.toolCallId);
           }
-      const toolResults = [...selected.values()].filter(
+      const toolResults = history.filter(
         (a) =>
           a.kind === "agent.heavy.tool.result.v1" &&
           a.payload.modelCompletedInformationId === result.informationId,
@@ -235,23 +273,9 @@ export const situationHistorySelector = defineInformationSelector({
       const recall =
         (result.payload.output as { action?: string } | undefined)?.action ===
         "recall";
-      const recallRequest = [...selected.values()].find(
-        (a) =>
-          a.kind === "agent.heavy.recall.requested" &&
-          a.references.some(
-            (r) =>
-              r.relation === "core:caused-by" &&
-              r.informationId === result.informationId,
-          ),
-      );
-      const recallResult = [...selected.values()].find(
-        (a) =>
-          a.kind === "agent.heavy.recall.completed" &&
-          a.references.some(
-            (r) =>
-              r.relation === "core:caused-by" &&
-              r.informationId === recallRequest?.informationId,
-          ),
+      const { recallRequest, recallResult } = recallEvidence(
+        history,
+        result.informationId,
       );
       const unresolved = recall
         ? !recallResult

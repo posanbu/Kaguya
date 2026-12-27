@@ -10,7 +10,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { McpError, cleanupCause } from "./config.js";
 const exec = promisify(execFile);
-export type GroupIdentity =
+type GroupIdentity =
   | { state: "gone" | "owned" }
   | { state: "unconfirmed"; reason: string; cause?: Error };
 export type GroupObservation = {
@@ -28,7 +28,7 @@ type QueryResult = {
   exitCode?: number | undefined;
   errno?: string | undefined;
 };
-export type GroupInspection = {
+type GroupInspection = {
   observe?: (event: GroupObservation) => void;
   /** 内部测试barrier；生产调用不提供，不能从MCP配置传入。 */
   afterSnapshot?: (pids: readonly number[], deadline: number) => Promise<void>;

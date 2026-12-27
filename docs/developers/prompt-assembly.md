@@ -25,6 +25,8 @@ description: 查看 Light、Heavy 与结构化输出协议的生产模板，以�
 
 `conversation.resolution.targets` 提供当前 adapter 的有界群名候选及本轮相关私聊。Light 可以根据简称、关键词或描述选择群，不要求输入包含完整群名。`relation=available` 表示目录候选，`status=resolved` 表示宿主核实该候选可用；两者都不证明用户意图。Light 仍须根据请求区分目标，宿主继续复核引用、出站白名单和连接代次。候选目录不包含目标群正文，也不会传给跨会话正文生成任务。
 
+QQ 群的 `conversation.background.currentGroup` 只在本轮可用。角色取自本轮群消息的 `sender.role`，按参与者标签关联，同一发言人以最后一次有效上报为准。群规模取自现有 `get_group_list` 回包，缺少有效人数时省略。当前群的角色和规模不进入原生历史的会话背景。可选群的 `groupSize` 随不透明引用冻结，角色、人数和群名均不授予权限。
+
 ::: code-group
 
 <<< ../../packages/modules/templates/light.decision.default.hbs [Light 主模板 ~~vscode-icons:file-type-handlebars~~]
@@ -74,6 +76,10 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 
 原始证据窗口仍使用既有 32,000 字目标预算。接续的基础上下文按 UTF-8 JSON 字节检查 128,000 字节上限。冻结媒体另行计量，上限为 30 MiB；最终请求的字节上限为基础预算加已保存的媒体字节数。这是保守容量约束，不是精确 token 计数。先保留未完成行动、等待、未知结果和未配对工具，再选取可容纳的近期闭合片段。必要内容仍超限时记录受阻，不调用摘要模型。原账本记录不删除。
 
+带原生工具的请求在选择历史前先扣除模型名、工具声明和选择方式的 JSON 字节。模型请求发出前仍按同一口径检查总量。正文中的记忆按[记忆预算](./memory)裁剪，嵌套 JSON 的转义也计入字节数。
+
+新建的 Heavy 正文工具运行会核实末尾的 `native_memory` 是否来自当前冻结观察，检查会话范围、冻结时间、发布位置和固定摘要。若核实通过，步骤中未变化的记忆在模型可见文本里用 `{"source":"native_memory"}` 指向已展示的内容，避免把已裁剪的原话再次展开。工具查询得到的新快照和补充证据仍按原协议展示。账本中的 `native_tool_step` 变量保留完整原始步骤，用于重放和行动取证。检查模型实际可见内容时以请求的消息文本为准。已有工具运行继续使用创建时冻结的装配方式。
+
 界面只展示服务实际提供的可读推理。没有内容时显示“未提供”。模型错误单独显示，不转换为沉默。
 
 ### 行为、平台与场景
@@ -105,6 +111,8 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 ### 条件追加与授权发送
 
 普通回复在有冻结会话背景时，于主模板后追加 `conversation-background`。Light 与普通 Heavy 请求还由宿主强制追加 `native_memory`，包含固定摘要、动态结果、版本和降级信息。固定摘要不占动态召回额度，表达记忆只影响措辞。已获授权的跨会话发送使用独立的 automatic/admin 模板，输入为已批准的 `instruction` 和可用的冻结背景。[分支位置](https://github.com/posanbu/Kaguya/blob/main/packages/modules/src/first-party/heavy/index.ts)。
+
+自动跨群发送时，宿主用已授权的引用在本轮冻结目录中查找唯一的 `targetGroup`，向正文生成提供群名和可用的规模。来源会话的人物投影保持精简，不附带来源群角色、其他候选、账号或群号。
 
 ::: code-group
 

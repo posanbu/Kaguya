@@ -36,6 +36,17 @@ export const nativeEmbeddingSettingsSchema = z
             message: "Enabled embedding requires a non-empty value",
           });
   });
+function defaultEmbeddingSettings() {
+  return {
+    enabled: false,
+    providerId: "",
+    modelId: "",
+    revision: "1",
+    dimensions: 1536,
+    timeoutMs: 2000,
+  };
+}
+
 export const nativeMemorySettingsSchema = z
   .object({
     activityReviewIntervalMs: z
@@ -51,14 +62,7 @@ export const nativeMemorySettingsSchema = z
           "同一范围的长期自我或关系认识至少间隔此时长再次整理。默认一天，收到更正时可立即修订具体经历。",
       }),
     semanticEmbedding: nativeEmbeddingSettingsSchema
-      .default({
-        enabled: false,
-        providerId: "",
-        modelId: "",
-        revision: "1",
-        dimensions: 1536,
-        timeoutMs: 2000,
-      })
+      .default(defaultEmbeddingSettings())
       .meta({
         title: "语义辅助检索",
         description:
@@ -66,14 +70,7 @@ export const nativeMemorySettingsSchema = z
         public: true,
       }),
     languageEmbedding: nativeEmbeddingSettingsSchema
-      .default({
-        enabled: false,
-        providerId: "",
-        modelId: "",
-        revision: "1",
-        dimensions: 1536,
-        timeoutMs: 2000,
-      })
+      .default(defaultEmbeddingSettings())
       .meta({
         title: "语言与字面相似检索",
         description: "独立设置文字相似模型。未配置时关闭，不影响图和文本检索。",
@@ -397,6 +394,16 @@ async function collectAuxiliary(
   }
   return { candidates, degraded };
 }
+function snapshotIdentity(input: MemoryReadContext) {
+  return {
+    frozenAt: input.asOf,
+    scope: input.scope,
+    owners: [...input.owners],
+    people: [...(input.people ?? [])],
+    participants: structuredClone(input.participants ?? []),
+  };
+}
+
 export function createNativeMemoryAccess(
   options: {
     enabled: boolean;
@@ -440,11 +447,7 @@ export function createNativeMemoryAccess(
         version: 1,
         ...(cutoff ? { cutoff } : {}),
         status: "enabled",
-        frozenAt: input.asOf,
-        scope: input.scope,
-        owners: [...input.owners],
-        people: [...(input.people ?? [])],
-        participants: structuredClone(input.participants ?? []),
+        ...snapshotIdentity(input),
         fixed: nodes.filter((n) => n.metadata.level === 0),
         recalled: nodes
           .filter((n) => n.metadata.level !== 0)
@@ -484,11 +487,7 @@ export function createNativeMemoryAccess(
       const empty = {
         version: 1 as const,
         status: "disabled" as const,
-        frozenAt: input.asOf,
-        scope: input.scope,
-        owners: [...input.owners],
-        people: [...(input.people ?? [])],
-        participants: structuredClone(input.participants ?? []),
+        ...snapshotIdentity(input),
         fixed: [],
         recalled: [],
         degraded: [],

@@ -28,6 +28,33 @@ export class ModuleTemplateError extends Error {
     super(code);
   }
 }
+export function parseTemplateChange(
+  input: unknown,
+  restore: boolean,
+): { revision: string; content?: string } {
+  const parsed = restore
+    ? moduleTemplateRestoreSchema.safeParse(input)
+    : moduleTemplateReplacementSchema.safeParse(input);
+  if (!parsed.success)
+    throw new ModuleTemplateError(400, "invalid_template_input");
+  return parsed.data;
+}
+
+export function checkTemplateSize(content: string): void {
+  if (Buffer.byteLength(content, "utf8") > MAX_TEMPLATE_BYTES)
+    throw new ModuleTemplateError(400, "template_too_large");
+}
+
+export function validateTemplateChange(operation: () => void): void {
+  try {
+    operation();
+  } catch (error) {
+    if (error instanceof PromptTemplateValidationError)
+      throw new ModuleTemplateError(400, error.code);
+    throw error;
+  }
+}
+
 export class ModuleTemplateManagement {
   private readonly key = randomBytes(32);
   constructor(
@@ -73,41 +100,24 @@ export class ModuleTemplateManagement {
     restore = false,
   ): Promise<ModuleTemplatesView> {
     return this.options.exclusive(async () => {
-      const parsed = (
-        restore ? moduleTemplateRestoreSchema : moduleTemplateReplacementSchema
-      ).safeParse(input);
-      if (!parsed.success)
-        throw new ModuleTemplateError(400, "invalid_template_input");
-      if (
-        !restore &&
-        Buffer.byteLength(
-          moduleTemplateReplacementSchema.parse(input).content,
-          "utf8",
-        ) > MAX_TEMPLATE_BYTES
-      )
-        throw new ModuleTemplateError(400, "template_too_large");
+      const { revision, content } = parseTemplateChange(input, restore);
+      if (content !== undefined) checkTemplateSize(content);
       const declarations = this.declarations(id);
       if (!declarations.some((d) => d.templateId === templateId))
         throw new ModuleTemplateError(404, "template_not_found");
       const current = this.get(id);
-      if (current.revision !== parsed.data.revision)
+      if (current.revision !== revision)
         throw new ModuleTemplateError(409, "templates_changed");
       const values = current.templates.map((t) => ({
         ...t,
         content:
           t.templateId === templateId
-            ? restore
-              ? t.defaultContent
-              : moduleTemplateReplacementSchema.parse(input).content
+            ? (content ?? t.defaultContent)
             : t.content,
       }));
-      try {
-        validatePromptResources(declarations, values);
-      } catch (error) {
-        if (error instanceof PromptTemplateValidationError)
-          throw new ModuleTemplateError(400, error.code);
-        throw error;
-      }
+      validateTemplateChange(() =>
+        validatePromptResources(declarations, values),
+      );
       if (restore) await removePromptOverride(templateId, this.options.root);
       else
         await writePromptOverride(

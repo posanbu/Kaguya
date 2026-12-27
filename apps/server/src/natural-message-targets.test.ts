@@ -15,7 +15,10 @@
  * Light 仅获得同 adapter 群名候选与相关私聊，Heavy 不接收候选目录；所有账号、正文和凭据均为合成数据。
  */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createMessageComposition } from "@kaguya/composition";
+import {
+  createMessageComposition,
+  GROUP_LIGHT_ROUTE,
+} from "@kaguya/composition";
 import { createTestingDatabase } from "@kaguya/database/testing";
 import { createFirstPartyModuleConfigDefaults } from "@kaguya/modules";
 import {
@@ -44,6 +47,7 @@ async function fixture(
   outputs: unknown[],
   options: {
     memory?: boolean;
+    groupLight?: boolean;
     unavailable?: boolean;
     duplicate?: boolean;
     composer?: () => void;
@@ -56,12 +60,14 @@ async function fixture(
       platform: "qq",
       destination: { kind: "group" as const, groupId: "source-group" },
       name: "当前研究群",
+      groupSize: { memberCount: 43, maxMemberCount: 100 },
     },
     {
       adapterId: "test",
       platform: "qq",
       destination: { kind: "group" as const, groupId: "other-group" },
       name: "协作群",
+      groupSize: { memberCount: 17, maxMemberCount: 200 },
     },
     {
       adapterId: "test",
@@ -107,15 +113,17 @@ async function fixture(
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
     const request = JSON.parse(String(init?.body));
     requests.push(request);
-    const pending =
-      request.model === "deepseek-light"
-        ? (outputs.shift() ?? silent)
-        : request.response_format?.type === "json_object"
-          ? { action: "message", text: "reply-body" }
-          : "reply-body";
+    const light =
+      request.model === "deepseek-light" ||
+      request.model === "deepseek-group-light";
+    const pending = light
+      ? (outputs.shift() ?? silent)
+      : request.response_format?.type === "json_object"
+        ? { action: "message", text: "reply-body" }
+        : "reply-body";
     const output =
       typeof pending === "function" ? await pending(request) : pending;
-    if (request.model !== "deepseek-light") options.composer?.();
+    if (!light) options.composer?.();
     if (output === "HTTP_FAILURE")
       return new Response("synthetic-provider-error", { status: 400 });
     return new Response(
@@ -146,21 +154,34 @@ async function fixture(
     apiKey: "synthetic",
     fetch,
   });
-  const composition = createMessageComposition(
-    ({ modelTier }) => ({
-      providerId: "deepseek",
-      modelId: `deepseek-${modelTier}`,
-      model: provider.chatModel(`deepseek-${modelTier}`),
-    }),
-    {
-      memoryEnabled: options.memory ?? false,
-      moduleConfigs: createFirstPartyModuleConfigDefaults("test").map((c) =>
-        c.definitionId === "memory.native" && options.memory
-          ? { ...c, enabled: true }
-          : c,
-      ),
-    },
-  );
+  const compose = (groupLight: boolean) =>
+    createMessageComposition(
+      ({ modelTier }) => ({
+        providerId: "deepseek",
+        modelId: `deepseek-${modelTier}`,
+        model: provider.chatModel(`deepseek-${modelTier}`),
+      }),
+      {
+        memoryEnabled: options.memory ?? false,
+        nativeTaskModels: groupLight
+          ? [
+              {
+                ...GROUP_LIGHT_ROUTE,
+                resolve: () => ({
+                  providerId: "deepseek",
+                  modelId: "deepseek-group-light",
+                  model: provider.chatModel("deepseek-group-light"),
+                }),
+              },
+            ]
+          : [],
+        moduleConfigs: createFirstPartyModuleConfigDefaults("test").map((c) =>
+          c.definitionId === "memory.native" && options.memory
+            ? { ...c, enabled: true }
+            : c,
+        ),
+      },
+    );
   const delivered = vi.fn(async (target: PlatformInboundMessage["target"]) => ({
     ok: true as const,
     adapterId: "test",
@@ -170,7 +191,8 @@ async function fixture(
     platformMessageId: `out-${requests.length}`,
   }));
   let core: RuntimeCapabilityContext["core"];
-  const start = async () => {
+  const start = async (groupLight = options.groupLight ?? false) => {
+    const composition = compose(groupLight);
     const runtime = new KaguyaRuntime({
       ...composition,
       outboundAllowlist: policy,
@@ -246,9 +268,9 @@ async function fixture(
     service: () => runtime.messageTargets!,
     core: () => core,
     submit: (m: PlatformInboundMessage) => runtime.submit(m),
-    restart: async () => {
+    restart: async (groupLight?: boolean) => {
       await runtime.close();
-      runtime = await start();
+      runtime = await start(groupLight);
     },
     setTime: (ms: number) => {
       now += ms;
@@ -283,6 +305,138 @@ function choose(kind: "group" | "private", relation: string) {
   };
 }
 it.each([
+  {
+    source: "group",
+    text: "私聊我：会议三点开始",
+    decision: choose("private", "speaker"),
+    expected: "deepseek-group-light",
+    destination: "private",
+  },
+  {
+    source: "private",
+    text: "发到协作群：会议三点开始",
+    decision: choose("group", "mentioned"),
+    expected: "deepseek-light",
+    destination: "group",
+  },
+])(
+  "group override selects by $source source even when sending to $destination",
+  async ({ source, text, decision, expected, destination }) => {
+    const f = await fixture([decision], { groupLight: true });
+    await f.submit(
+      f.message("source-route", {
+        text,
+        ...(source === "private"
+          ? {
+              target: { kind: "private", userId: "speaker-account" },
+              mentions: [],
+            }
+          : {}),
+      }),
+    );
+    await f.settle();
+    expect(f.requests.map((r) => r.model)).toEqual([
+      expected,
+      "deepseek-heavy",
+    ]);
+    expect(f.delivered).toHaveBeenCalledTimes(1);
+    expect(f.delivered.mock.calls[0]![0].kind).toBe(destination);
+    const plan = (await f.atoms()).find(
+      (a) =>
+        a.kind === "core.model.task.requested" &&
+        a.payload.taskId === "agent.light.decide",
+    );
+    expect(plan?.payload.selectionPolicy).toEqual(
+      source === "group"
+        ? { tier: "light", routeId: "agent.router.group-light" }
+        : { tier: "light" },
+    );
+    expect(plan?.payload.resolvedModel).toMatchObject({ modelId: expected });
+  },
+);
+
+it("group override provider errors do not fall back to a second model", async () => {
+  const f = await fixture(["HTTP_FAILURE"], { groupLight: true });
+  await f.submit(f.message("no-fallback", { text: "普通问候", mentions: [] }));
+  await f.settle();
+  expect(f.requests.map((r) => r.model)).toEqual(["deepseek-group-light"]);
+  expect(f.delivered).not.toHaveBeenCalled();
+});
+
+it(
+  "group override leaves scheduled memory formation on the original Light model",
+  async () => {
+    const f = await fixture([silent, { nodes: [], edges: [] }], {
+      groupLight: true,
+      memory: true,
+    });
+    await f.submit(f.message("remember", { text: "上次说的活动定在周五" }));
+    await f.settle();
+    f.setTime(61_000);
+    await f.restart();
+    await vi.waitFor(
+      async () => {
+        const memory = (await f.atoms()).find(
+          (a) =>
+            a.kind === "core.model.task.requested" &&
+            a.payload.taskId === "memory.native.form",
+        );
+        expect(memory?.payload.selectionPolicy).toEqual({ tier: "light" });
+        expect(memory?.payload.resolvedModel).toMatchObject({
+          modelId: "deepseek-light",
+        });
+      },
+      { timeout: 8000, interval: 50 },
+    );
+    await f.settle();
+    expect(f.requests.map((r) => r.model)).toEqual([
+      "deepseek-group-light",
+      "deepseek-light",
+    ]);
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each([false, true])(
+  "group override replays a completed Light call once across restart (previously enabled %s)",
+  async (groupLight) => {
+    const f = await fixture([speak], { groupLight });
+    const core = f.core();
+    const commit = core.commitTerminal.bind(core);
+    let interrupted = false;
+    const hook = vi
+      .spyOn(core, "commitTerminal")
+      .mockImplementation((...args) => {
+        if (args[2].kind === "agent.light.decision.completed" && !interrupted) {
+          interrupted = true;
+          return Promise.reject(
+            new Error("synthetic decision write interruption"),
+          );
+        }
+        return commit(...args);
+      });
+    try {
+      await f.submit(f.message("restart", { text: "普通问候" }));
+      await vi.waitFor(() => expect(interrupted).toBe(true), {
+        timeout: 8000,
+        interval: 20,
+      });
+      f.setTime(10_000);
+      await f.restart(true);
+      await f.settle();
+      expect(f.requests.map((r) => r.model)).toEqual([
+        groupLight ? "deepseek-group-light" : "deepseek-light",
+        "deepseek-heavy",
+      ]);
+      expect(f.delivered).toHaveBeenCalledTimes(1);
+    } finally {
+      hook.mockRestore();
+    }
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each([
   ["当前群回复", speak, "source-group", "普通问候"],
   [
     "跨群",
@@ -306,7 +460,14 @@ it.each([
   "%s 自动形成唯一意图与投递",
   async (_label, output, destination, text) => {
     const f = await fixture([output]);
-    const message = f.message("once", { text: String(text) });
+    const message = f.message("once", {
+      text: String(text),
+      sender: {
+        userId: "speaker-account",
+        nickname: "小明",
+        groupRole: "admin",
+      },
+    });
     await Promise.all([f.submit(message), f.submit(message)]);
     await f.settle();
     expect(f.delivered).toHaveBeenCalledTimes(1);
@@ -323,6 +484,10 @@ it.each([
     const plan = f.requests.find((r) => r.model === "deepseek-light")!;
     const p = projection(plan);
     expect(p.background.name).toBe("当前研究群");
+    expect(p.background.currentGroup).toEqual({
+      size: { memberCount: 43, maxMemberCount: 100 },
+      roles: [{ label: "person-1", role: "admin" }],
+    });
     expect(p.background.participants).toContainEqual(
       expect.objectContaining({
         name: "小明",
@@ -359,7 +524,15 @@ it.each([
     expect(JSON.stringify(composed.payload.prompt)).not.toContain(
       "other-group",
     );
-    if (destination !== "source-group") {
+    if (destination === "source-group") {
+      const prompt = composed.payload.prompt as unknown as CompiledPrompt;
+      const context = prompt.variables.find(
+        (v) => v.name === "conversation_background",
+      );
+      expect(JSON.parse(context!.content).currentGroup).toEqual(
+        p.background.currentGroup,
+      );
+    } else {
       expect(JSON.stringify(composed.payload.prompt)).not.toContain(
         "speaker-account",
       );
@@ -387,6 +560,14 @@ it.each([
       expect(JSON.parse(background.content)).toEqual({
         scope: saved.scope,
         name: saved.name,
+        ...(destination === "other-group"
+          ? {
+              targetGroup: {
+                name: "协作群",
+                size: { memberCount: 17, maxMemberCount: 200 },
+              },
+            }
+          : {}),
         participants: saved.participants.map(
           ({ label, name, relation, identityStatus }) => ({
             label,
@@ -430,6 +611,7 @@ it.each([
     (request: Record<string, any>) => {
       const p = projection(request);
       expect(p.background.scope).toBe("private");
+      expect(p.background).not.toHaveProperty("currentGroup");
       const target = p.resolution.targets.find(
         (t: any) => t.name === groupName,
       );
@@ -438,6 +620,7 @@ it.each([
         status: "resolved",
         relation: "available",
         reference: expect.any(String),
+        groupSize: { memberCount: 17, maxMemberCount: 200 },
       });
       expect(p.resolution.targets).toContainEqual(
         expect.objectContaining({ name: "科研设备采购群" }),
@@ -474,8 +657,85 @@ it.each([
   ]);
   const heavy = JSON.stringify(f.requests[1]);
   expect(heavy).toContain("问一下会议是否三点开始");
+  expect(heavy).toContain(groupName);
+  expect(heavy).toContain("targetGroup");
+  expect(heavy).not.toContain("other-group");
   expect(heavy).not.toContain("科研设备采购群");
 });
+
+it.each(["允许", "撤销"])(
+  "私聊指定群时，即使普通派发先消费决策也不回退私聊，复核结果为%s",
+  async (mode) => {
+    const f = await fixture([choose("group", "mentioned")]);
+    const service = f.service();
+    const route = service.route.bind(service);
+    const release = Promise.withResolvers<void>();
+    const held = vi
+      .spyOn(service, "route")
+      .mockImplementation(async (...args) => {
+        await release.promise;
+        return route(...args);
+      });
+    try {
+      await f.submit(
+        f.message("delayed-group-route", {
+          target: { kind: "private", userId: "speaker-account" },
+          mentions: [],
+        }),
+      );
+      // 等待普通订阅确认消费，精确复现目标目录复核较慢的顺序。
+      await vi.waitFor(
+        async () => {
+          expect(held).toHaveBeenCalledOnce();
+          const decision = held.mock.calls[0]![1];
+          const receipt = await f.database.sql.query<{ state: string }>(
+            "SELECT state FROM information_deliveries WHERE information_id=$1 AND subscription_id LIKE '%:agent.router.dispatch-light'",
+            [decision.informationId],
+          );
+          expect(receipt.rows).toEqual([{ state: "acked" }]);
+        },
+        { timeout: 8000, interval: 20 },
+      );
+      expect(
+        (await f.atoms()).filter(
+          (a) => a.kind === "agent.router.message.intent.requested",
+        ),
+      ).toHaveLength(0);
+      expect(f.requests).toHaveLength(1);
+      if (mode === "撤销") f.reconnect();
+    } finally {
+      release.resolve();
+      held.mockRestore();
+    }
+    await f.settle();
+    const graph = await f.atoms();
+    const intents = graph.filter(
+      (a) => a.kind === "agent.router.message.intent.requested",
+    );
+    if (mode === "撤销") {
+      expect(intents).toHaveLength(0);
+      expect(f.requests).toHaveLength(1);
+      expect(f.delivered).not.toHaveBeenCalled();
+      expect(
+        graph.find((a) => a.kind === "agent.router.turn.failed")?.payload
+          .reason,
+      ).toBe("target-unavailable");
+      return;
+    }
+    expect(intents).toHaveLength(1);
+    const authorization = graph.find(
+      (a) => a.kind === "agent.router.message.target.authorized",
+    )!;
+    expect(intents[0]!.references).toContainEqual({
+      relation: "agent:target-authorization",
+      informationId: authorization.informationId,
+    });
+    expect(f.delivered.mock.calls.map(([target]) => target)).toEqual([
+      { kind: "group", groupId: "other-group" },
+    ]);
+  },
+  sequentialWaitTestTimeoutMs,
+);
 
 it("群名推断不能绕过出站白名单", async () => {
   const f = await fixture([
@@ -488,6 +748,7 @@ it("群名推断不能绕过出站白名单", async () => {
         status: "unauthorized",
         reference: null,
       });
+      expect(target).not.toHaveProperty("groupSize");
       return {
         ...speak,
         target: { kind: "unresolved", reason: "unauthorized" },
@@ -716,11 +977,21 @@ it(
         "deepseek-heavy",
       ]);
       expect(f.delivered).toHaveBeenCalledTimes(1);
-      expect(
-        (await f.atoms()).filter(
-          (a) => a.kind === "agent.router.message.intent.requested",
-        ),
-      ).toHaveLength(1);
+      expect(f.delivered.mock.calls[0]![0]).toEqual({
+        kind: "group",
+        groupId: "other-group",
+      });
+      const graph = await f.atoms();
+      const intents = graph.filter(
+        (a) => a.kind === "agent.router.message.intent.requested",
+      );
+      expect(intents).toHaveLength(1);
+      expect(intents[0]!.references).toContainEqual({
+        relation: "agent:target-authorization",
+        informationId: graph.find(
+          (a) => a.kind === "agent.router.message.target.authorized",
+        )!.informationId,
+      });
     } finally {
       hook.mockRestore();
     }

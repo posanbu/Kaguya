@@ -1,20 +1,6 @@
 /**
- * 功能概述：初始化并校验 PostgreSQL v2 账本及 Router/Light/Heavy 协议标记；prepareLifecycleProjection 建立可重建的开放集合及 scope 槽。
- * 主要职责：prepareDatabaseSchema 在启动事务中校验既有结构并首次回填投影；后续启动不扫描历史。
- * prepareKindContracts 只增加通用 Kind 契约列，后续插件安装与升级不再执行模块专用 DDL。
- * prepareMemoryGraphSchema 幂等建立独立节点／边表；prepareWebMemoryDestination 兼容旧 Web 目标约束。
- * lifecycle 回填与在线追加使用同一 Web conversationId scope，保持历史查询和观察范围一致。
- * 代码库关系：InformationRepository 同事务维护投影，ReliableInformationRepository 锁定 scope head；原子仍只追加。
- * 输入输出与副作用：执行 DDL 与首次历史回填；不支持的账本结构报错，失败回滚全部 schema 变更。
- */
-/**
- * 功能概述：初始化并校验 PostgreSQL v2 账本及 Router/Light/Heavy 协议标记；prepareLifecycleProjection 建立可重建的开放集合及 scope 槽。
- * 主要职责：prepareDatabaseSchema 在启动事务中校验既有结构并首次回填投影；后续启动不扫描历史。
- * prepareKindContracts 只增加通用 Kind 契约列，后续插件安装与升级不再执行模块专用 DDL。
- * prepareMemoryGraphSchema 幂等建立独立节点／边表；prepareWebMemoryDestination 兼容旧 Web 目标约束。
- * lifecycle 回填与在线追加使用同一 Web conversationId scope，保持历史查询和观察范围一致。
- * 代码库关系：InformationRepository 同事务维护投影，ReliableInformationRepository 锁定 scope head；原子仍只追加。
- * 输入输出与副作用：执行 DDL 与首次历史回填；不支持的账本结构报错，失败回滚全部 schema 变更。
+ * 初始化并校验 PostgreSQL v2 账本结构、append-only 保护触发器与各子系统附加表。
+ * 首次启动在事务内完成历史投影回填，后续启动仅校验既有结构，不重复扫描全量历史。
  */
 import type { SqlDatabase } from "./driver.js";
 import { prepareMemoryGraphSchema } from "./memory-graph.js";

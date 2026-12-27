@@ -5,7 +5,6 @@
  * 代码库关系：复用数据库 native history/proof，inspection-domain 注册只读入口，不调用 freeze/publish。
  */
 import {
-  z,
   nativeMemorySnapshotSchema,
   nativeMemoryNodeSchema,
   inspectionMemoryHistorySchema,
@@ -40,7 +39,7 @@ export function memoryInspection(d: DomainReader) {
       return d.read(
         base,
         `memory:${id}:${observationId}:${stepInformationId ?? ""}`,
-        async (r, q, meta, before, cursor) => {
+        async (r, q, meta, before, paginate) => {
           const o = (
             await r.observations(q.scope, null, null, 1, observationId)
           )[0];
@@ -76,9 +75,12 @@ export function memoryInspection(d: DomainReader) {
               "inspection_knowledge_boundary_unrecorded",
             );
           const upper = snapshot.cutoff.publicationPosition;
-          const rows = await r.revisions(id, upper, before, q.limit + 1),
-            page = rows.slice(0, q.limit),
-            items = [];
+          const rows = await r.revisions(id, upper, before, q.limit + 1);
+          const { page, nextCursor, truncated } = paginate(
+            rows,
+            (last) => last.position,
+          );
+          const items = [];
           let excludedCount = 0;
           for (const row of page) {
             const parsed = nativeMemoryNodeSchema.safeParse(row.node);
@@ -181,9 +183,8 @@ export function memoryInspection(d: DomainReader) {
             stepInformationId: stepInformationId ?? null,
             knowledgeCutoff: upper,
             items,
-            nextCursor:
-              rows.length > q.limit ? cursor(page.at(-1)!.position) : null,
-            truncated: rows.length > q.limit,
+            nextCursor,
+            truncated,
             excludedCount,
             exclusionReason: excludedCount ? "missing-or-denied" : null,
           });

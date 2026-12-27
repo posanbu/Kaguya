@@ -1,7 +1,7 @@
-import { GATEWAY_UNAUTHORIZED_EVENT } from "./api.js";
+import { readErrorCode, requestAuthenticated } from "./api.js";
 
 export const FEATURE_CHANGED_EVENT = "kaguya:features-changed";
-export const FEATURE_IDS = ["memory.native", "adapter.napcat"] as const;
+const FEATURE_IDS = ["memory.native", "adapter.napcat"] as const;
 export type FeatureId = (typeof FEATURE_IDS)[number];
 export interface FeatureStatus {
   id: FeatureId;
@@ -38,15 +38,10 @@ async function request(
   path: string,
   init: RequestInit = {},
 ): Promise<FeatureView> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { Authorization: `Bearer ${token}`, ...init.headers },
-  });
-  if (response.status === 401)
-    window.dispatchEvent(new Event(GATEWAY_UNAUTHORIZED_EVENT));
+  const response = await requestAuthenticated(token, path, init);
   const payload: unknown = await response.json();
   if (!response.ok) {
-    const error = (payload as { error?: { code?: string } })?.error?.code;
+    const error = readErrorCode(payload);
     throw new Error(
       error === "feature_configuration_changed"
         ? "配置已变化，请刷新后重试。"

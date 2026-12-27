@@ -5,18 +5,17 @@ import {
   identityPersonaTemplateDeclaration,
 } from "@kaguya/modules";
 import {
-  MAX_TEMPLATE_BYTES,
-  PromptTemplateValidationError,
   readPromptResources,
   removePromptOverride,
   validatePromptResources,
   writePromptOverride,
 } from "@kaguya/modules/prompt-templates/node";
 import {
-  moduleTemplateReplacementSchema,
-  moduleTemplateRestoreSchema,
-} from "@kaguya/schema";
-import { ModuleTemplateError } from "./module-template-management.js";
+  checkTemplateSize,
+  ModuleTemplateError,
+  parseTemplateChange,
+  validateTemplateChange,
+} from "./module-template-management.js";
 
 export class IdentityPersonaManagement {
   private readonly key = randomBytes(32);
@@ -48,27 +47,16 @@ export class IdentityPersonaManagement {
   ) {
     return this.options.exclusive(async () => {
       const declaration = identityResourceDeclarations[kind];
-      const parsed = (
-        restore ? moduleTemplateRestoreSchema : moduleTemplateReplacementSchema
-      ).safeParse(input);
-      if (!parsed.success)
-        throw new ModuleTemplateError(400, "invalid_template_input");
+      const change = parseTemplateChange(input, restore);
       const current = this.get(kind);
-      if (current.revision !== parsed.data.revision)
+      if (current.revision !== change.revision)
         throw new ModuleTemplateError(409, "templates_changed");
-      const content = restore
-        ? current.defaultContent
-        : moduleTemplateReplacementSchema.parse(input).content;
-      if (Buffer.byteLength(content, "utf8") > MAX_TEMPLATE_BYTES)
-        throw new ModuleTemplateError(400, "template_too_large");
-      try {
+      const content = change.content ?? current.defaultContent;
+      checkTemplateSize(content);
+      validateTemplateChange(() => {
         validatePromptResources([declaration], [{ ...current, content }]);
         this.validateIdentity(kind, content);
-      } catch (error) {
-        if (error instanceof PromptTemplateValidationError)
-          throw new ModuleTemplateError(400, error.code);
-        throw error;
-      }
+      });
       if (restore)
         await removePromptOverride(declaration.templateId, this.options.root);
       else
@@ -98,7 +86,7 @@ export class IdentityPersonaManagement {
   }
 }
 
-export type IdentityResourceKind = "name" | "aliases" | "persona";
+type IdentityResourceKind = "name" | "aliases" | "persona";
 
 const identityResourceDeclarations = {
   name: identityNameTemplateDeclaration,

@@ -298,36 +298,25 @@ export class PostgresRawEventStore implements RawContextAccess {
     const base = `is_semantic AND kind IN ('core.message.inbound.text','core.delivery.delivered','core.delivery.failed','memory.identity.chat.scope.binding','memory.identity.platform.account.binding')
       AND position <= $1 AND occurred_at <= $2 AND NOT EXISTS
       (SELECT 1 FROM memory_raw_rejections r WHERE r.inbound_information_id=memory_raw_events.information_id AND r.position <= $1)`;
-    const globalQuery = `SELECT * FROM memory_raw_events WHERE ${base} AND occurred_at >= $3 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $4`;
-    let globalRows = (
-      await this.database.query<RawRow>(globalQuery, [
-        through,
-        end.toISOString(),
-        start.toISOString(),
-        0,
-      ])
-    ).rows;
+    const pageReader =
+      (sql: string, values: unknown[]) => async (offset: number) =>
+        (await this.database.query<RawRow>(sql, [...values, offset])).rows;
+    const globalPage = pageReader(
+      `SELECT * FROM memory_raw_events WHERE ${base} AND occurred_at >= $3 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $4`,
+      [through, end.toISOString(), start.toISOString()],
+    );
+    let globalRows = await globalPage(0);
     const scopeKey = keyOf(input.scope);
-    const scopeQuery = `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at >= $4 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $5`;
-    let scopeRows = (
-      await this.database.query<RawRow>(scopeQuery, [
-        through,
-        end.toISOString(),
-        scopeKey,
-        start.toISOString(),
-        0,
-      ])
-    ).rows;
-    const olderQuery = `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at < $4 ORDER BY occurred_at DESC,position DESC LIMIT 300 OFFSET $5`;
-    let olderRows = (
-      await this.database.query<RawRow>(olderQuery, [
-        through,
-        end.toISOString(),
-        scopeKey,
-        start.toISOString(),
-        0,
-      ])
-    ).rows;
+    const scopePage = pageReader(
+      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at >= $4 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $5`,
+      [through, end.toISOString(), scopeKey, start.toISOString()],
+    );
+    let scopeRows = await scopePage(0);
+    const olderPage = pageReader(
+      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at < $4 ORDER BY occurred_at DESC,position DESC LIMIT 300 OFFSET $5`,
+      [through, end.toISOString(), scopeKey, start.toISOString()],
+    );
+    let olderRows = await olderPage(0);
     const unreadCandidates = input.unreadInformationIds.length
       ? await this.database.query<RawRow>(
           `SELECT * FROM memory_raw_events WHERE is_semantic AND position<=$1 AND information_id=ANY($2::text[])`,
@@ -417,8 +406,7 @@ export class PostgresRawEventStore implements RawContextAccess {
         );
     const expandRecent = async (
       rows: RawRow[],
-      query: string,
-      params: unknown[],
+      readPage: (offset: number) => Promise<RawRow[]>,
     ) => {
       while (
         rows.length > 0 &&
@@ -428,27 +416,15 @@ export class PostgresRawEventStore implements RawContextAccess {
           0,
         ) < 32_000
       ) {
-        const page = await this.database.query<RawRow>(query, [
-          ...params,
-          rows.length,
-        ]);
-        if (page.rows.length === 0) break;
-        await hydrate(page.rows);
-        rows = [...rows, ...page.rows];
+        const page = await readPage(rows.length);
+        if (page.length === 0) break;
+        await hydrate(page);
+        rows = [...rows, ...page];
       }
       return rows;
     };
-    globalRows = await expandRecent(globalRows, globalQuery, [
-      through,
-      end.toISOString(),
-      start.toISOString(),
-    ]);
-    scopeRows = await expandRecent(scopeRows, scopeQuery, [
-      through,
-      end.toISOString(),
-      scopeKey,
-      start.toISOString(),
-    ]);
+    globalRows = await expandRecent(globalRows, globalPage);
+    scopeRows = await expandRecent(scopeRows, scopePage);
     const global = render(globalRows, false).reverse();
     const recent = render(scopeRows).reverse();
     let older = render(olderRows).slice(0, 30).reverse();
@@ -457,16 +433,10 @@ export class PostgresRawEventStore implements RawContextAccess {
       olderRows.length % 300 === 0 &&
       olderRows.length > 0
     ) {
-      const page = await this.database.query<RawRow>(olderQuery, [
-        through,
-        end.toISOString(),
-        scopeKey,
-        start.toISOString(),
-        olderRows.length,
-      ]);
-      if (page.rows.length === 0) break;
-      await hydrate(page.rows);
-      olderRows = [...olderRows, ...page.rows];
+      const page = await olderPage(olderRows.length);
+      if (page.length === 0) break;
+      await hydrate(page);
+      olderRows = [...olderRows, ...page];
       older = render(olderRows).slice(0, 30).reverse();
     }
     const protectedIds = new Set(
@@ -498,26 +468,19 @@ export class PostgresRawEventStore implements RawContextAccess {
         0,
       );
     while (length() > 32_000) {
-      const choices = [
-        global[0] && { list: global, event: global[0] },
-        current.find((item) => !protectedIds.has(item.event.informationId)) && {
-          list: current,
-          event: current.find(
-            (item) => !protectedIds.has(item.event.informationId),
-          )!,
-        },
-      ].filter(
-        (
-          item,
-        ): item is { list: typeof global; event: (typeof global)[number] } =>
-          !!item,
+      const index = current.findIndex(
+        (item) => !protectedIds.has(item.event.informationId),
       );
-      if (!choices.length) break;
-      choices.sort((a, b) =>
-        a.event.event.occurredAt.localeCompare(b.event.event.occurredAt),
-      );
-      const chosen = choices[0]!;
-      chosen.list.splice(chosen.list.indexOf(chosen.event), 1);
+      const oldest = current[index];
+      if (
+        global[0] &&
+        (!oldest ||
+          global[0].event.occurredAt.localeCompare(oldest.event.occurredAt) <=
+            0)
+      )
+        global.shift();
+      else if (oldest) current.splice(index, 1);
+      else break;
     }
     const block = (items: typeof global) => ({
       text: items.map((item) => item.block.text).join("\n"),

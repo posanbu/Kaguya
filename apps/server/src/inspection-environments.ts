@@ -4,7 +4,7 @@
  * 不持有 lease/session 秘密，取消转发与任务停止分别返回。截图仍走原带认证二进制路由。
  * 代码库关系：server 注入 mcp-host 的只读环境门面；Inspection 复用统一管理认证与内容清理。
  */
-import { actionDigest, type InspectionFact } from "@kaguya/database";
+import type { InspectionFact } from "@kaguya/database";
 import {
   z,
   inspectionGuiTaskPageSchema,
@@ -41,22 +41,39 @@ export function environmentInspection(
   d: DomainReader,
   getHost: () => InspectionEnvironmentSource | undefined,
 ) {
+  async function inspectControl(id: string, input: unknown) {
+    const { scope } = parse(environmentQuery, input);
+    const host = getHost();
+    if (!host)
+      throw new InspectionDomainError(
+        503,
+        "inspection_environment_unavailable",
+      );
+    const control = inspectionEnvironmentSchema.shape.control.parse(
+      await host.inspect(id),
+    );
+    if (control.environmentId !== id || control.scope !== scope) throw denied();
+    return { scope, host, control };
+  }
+
   return {
     guiTasks: (input: unknown) =>
-      d.read(input, "gui-tasks", async (r, q, meta, before, cursor) => {
+      d.read(input, "gui-tasks", async (r, q, meta, before, paginate) => {
         const facts = await r.facts(
-            ["agent.gui.task.requested.v1"],
-            q.scope,
-            before,
-            q.limit + 1,
-          ),
-          page = facts.slice(0, q.limit);
+          ["agent.gui.task.requested.v1"],
+          q.scope,
+          before,
+          q.limit + 1,
+        );
+        const { page, nextCursor, truncated } = paginate(
+          facts,
+          (last) => last.position,
+        );
         return inspectionGuiTaskPageSchema.parse({
           ...meta,
           items: page.map(summary),
-          nextCursor:
-            facts.length > q.limit ? cursor(page.at(-1)!.position) : null,
-          truncated: facts.length > q.limit,
+          nextCursor,
+          truncated,
         });
       }),
     guiTask: (id: string, input: unknown) =>
@@ -173,40 +190,18 @@ export function environmentInspection(
         });
       }),
     environment: async (id: string, input: unknown) => {
-      const q = parse(environmentQuery, input),
-        host = getHost();
-      if (!host)
-        throw new InspectionDomainError(
-          503,
-          "inspection_environment_unavailable",
-        );
-      const control = inspectionEnvironmentSchema.shape.control.parse(
-        await host.inspect(id),
-      );
-      if (control.environmentId !== id || control.scope !== q.scope)
-        throw denied();
+      const { scope, control } = await inspectControl(id, input);
       return d.finish(
         inspectionEnvironmentSchema.parse({
           version: 1,
-          scope: q.scope,
+          scope,
           stateReadAt: new Date().toISOString(),
           control,
         }),
       );
     },
     humanOperation: async (id: string, operationId: string, input: unknown) => {
-      const q = parse(environmentQuery, input),
-        host = getHost();
-      if (!host)
-        throw new InspectionDomainError(
-          503,
-          "inspection_environment_unavailable",
-        );
-      const control = inspectionEnvironmentSchema.shape.control.parse(
-        await host.inspect(id),
-      );
-      if (control.environmentId !== id || control.scope !== q.scope)
-        throw denied();
+      const { scope, host } = await inspectControl(id, input);
       const receipt = z
         .object({
           operationId: z.string(),
@@ -218,7 +213,7 @@ export function environmentInspection(
       return d.finish(
         inspectionHumanOperationSchema.parse({
           version: 1,
-          scope: q.scope,
+          scope,
           stateReadAt: new Date().toISOString(),
           environmentId: id,
           operationId,

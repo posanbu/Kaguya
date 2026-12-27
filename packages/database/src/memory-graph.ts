@@ -13,7 +13,11 @@ import {
   type MemoryNode,
   type MemoryNodeQuery,
 } from "@kaguya/memory";
-import type { SqlDatabase, SqlTransaction } from "./driver.js";
+import {
+  sqlParameters,
+  type SqlDatabase,
+  type SqlTransaction,
+} from "./driver.js";
 import {
   PostgresNativeMemoryStore,
   prepareNativeMemorySchema,
@@ -66,11 +70,7 @@ export class PostgresMemoryGraphStore implements MemoryGraphAccess {
   /** 单条 SQL 冻结节点及其内部边，避免并发编辑生成悬空的检视快照。 */
   async readGraph(query: MemoryGraphQuery = {}): Promise<MemoryGraphSnapshot> {
     const parsed = memoryGraphQuerySchema.parse(query);
-    const values: unknown[] = [];
-    const bind = (value: unknown) => {
-      values.push(value);
-      return `$${values.length}`;
-    };
+    const { values, bind } = sqlParameters();
     const predicates = nodePredicates(parsed, bind);
     if (parsed.focusId !== undefined) {
       const focus = bind(parsed.focusId);
@@ -113,7 +113,7 @@ export class PostgresMemoryGraphStore implements MemoryGraphAccess {
     };
   }
 
-  /** 省略 id 时创建节点，指定 id 时完整替换 metadata 和 content。 */
+  /** 按节点 ID 读取当前节点，不存在时返回 undefined。 */
   async getNode(id: string): Promise<MemoryNode | undefined> {
     const result = await this.database.query<NodeRow>(
       "SELECT id, metadata, content FROM memory_nodes WHERE id=$1",
@@ -124,11 +124,7 @@ export class PostgresMemoryGraphStore implements MemoryGraphAccess {
 
   async listNodes(query: MemoryNodeQuery = {}): Promise<readonly MemoryNode[]> {
     const parsed = memoryNodeQuerySchema.parse(query);
-    const values: unknown[] = [];
-    const bind = (value: unknown) => {
-      values.push(value);
-      return `$${values.length}`;
-    };
+    const { values, bind } = sqlParameters();
     const predicates = nodePredicates(parsed, bind);
     const result = await this.database.query<NodeRow>(
       `SELECT id, metadata, content FROM memory_nodes WHERE ${predicates.join(" AND ")} ORDER BY id LIMIT ${bind(parsed.limit)}`,

@@ -119,6 +119,7 @@ describe("profileToEditorFields", () => {
       baseUrl: "https://api.example/v1",
       apiKey: "provider-secret",
       lightModel: "light-model",
+      groupLightModel: "",
       heavyModel: "heavy-model",
       lightTimeoutSeconds: "300",
       heavyTimeoutSeconds: "300",
@@ -140,6 +141,7 @@ describe("profileToEditorFields", () => {
       baseUrl: "",
       apiKey: "",
       lightModel: "",
+      groupLightModel: "",
       heavyModel: "",
       lightTimeoutSeconds: "300",
       heavyTimeoutSeconds: "300",
@@ -152,6 +154,36 @@ describe("profileToEditorFields", () => {
       inboundAllowlistText: "",
       outboundAllowlistText: "",
     });
+  });
+
+  it("group override round-trips, reuses declared model ids and clears without changing the default", () => {
+    const fields = profileToEditorFields(completeProfile);
+    const withGroup = (groupLightModel: string) =>
+      mergeProfileEditorFields(completeProfile, { ...fields, groupLightModel });
+    const saved = withGroup("  cheap  ");
+    expect(saved.ai.modelTiers.light).toMatchObject({
+      modelId: "light-model",
+      groupModelId: "cheap",
+    });
+    expect(saved.ai.providers[0]!.models).toEqual([
+      "light-model",
+      "heavy-model",
+      "cheap",
+    ]);
+    expect(withGroup("light-model").ai.providers[0]!.models).toEqual([
+      "light-model",
+      "heavy-model",
+    ]);
+    const loaded = { ...completeProfile, ai: saved.ai };
+    const edited = profileToEditorFields(loaded);
+    expect(edited.groupLightModel).toBe("cheap");
+    const cleared = mergeProfileEditorFields(loaded, {
+      ...edited,
+      groupLightModel: "  ",
+    });
+    expect(cleared.ai.modelTiers.light).not.toHaveProperty("groupModelId");
+    expect(cleared.ai.modelTiers.heavy).toEqual(saved.ai.modelTiers.heavy);
+    expect(cleared.ai.providers).toEqual(completeProfile.ai.providers);
   });
 
   it("round-trips AI SDK reasoning effort and the thinking-mode switch", () => {

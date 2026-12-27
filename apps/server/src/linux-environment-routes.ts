@@ -6,14 +6,17 @@
  * 图像路由要求同样 Bearer 认证并设置 no-store，不提供 URL 凭证；错误不回显参数或内部异常。
  */
 import { createHash } from "node:crypto";
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "@kaguya/schema";
 import {
   guiTaskInputSchema,
   type GuiTaskService,
   type LinuxToolsHost,
 } from "@kaguya/runtime";
-import type { GatewayAuthenticator } from "./gateway-auth.js";
+import {
+  requireSimpleManagementToken,
+  type GatewayAuthenticator,
+} from "./gateway-auth.js";
 
 const id = z.string().min(1).max(200);
 const paramsSchema = z.object({ environmentId: id }).strict();
@@ -43,14 +46,7 @@ export function registerLinuxEnvironmentRoutes(
   getGuiTasks?: () => GuiTaskService | undefined,
 ) {
   const options = {
-    onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
-      reply.header("Cache-Control", "no-store");
-      const token =
-        /^Bearer[ \t]+(.+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
-        "";
-      if (!(await auth.authorize(token, "management")))
-        return reply.code(401).send({ error: "unauthorized" });
-    },
+    onRequest: requireSimpleManagementToken(auth, { noStore: true }),
   };
   const prefix = "/api/v1/environments/:environmentId";
   const taskParams = paramsSchema
@@ -161,26 +157,18 @@ export function registerLinuxEnvironmentRoutes(
       return reply.code(409).send({ error: "linux-environment-unconfirmed" });
     }
   });
-  for (const action of [
-    "handoff",
-    "resume",
-    "human/renew",
-    "human/close",
-    "human/observe",
-    "human/input",
-    "human/verify",
-  ] as const) {
+  function registerHumanAction<Body>(
+    action: string,
+    schema: z.ZodType<Body>,
+    run: (
+      host: LinuxToolsHost,
+      environmentId: string,
+      body: Body,
+    ) => Promise<unknown>,
+  ) {
     app.post(`${prefix}/${action}`, options, async (request, reply) => {
       const params = paramsSchema.safeParse(request.params);
-      const control = action === "handoff" || action === "resume";
-      const operation = [
-        "human/observe",
-        "human/input",
-        "human/verify",
-      ].includes(action);
-      const body = (
-        control ? controlSchema : operation ? operationSchema : sessionSchema
-      ).safeParse(request.body);
+      const body = schema.safeParse(request.body);
       if (!params.success || !body.success)
         return reply
           .code(400)
@@ -191,37 +179,41 @@ export function registerLinuxEnvironmentRoutes(
           .code(503)
           .send({ error: "linux-environments-unavailable" });
       try {
-        const environmentId = params.data.environmentId;
-        if (control) {
-          const value = controlSchema.parse(body.data);
-          return await host[action](
-            environmentId,
-            value.generation,
-            value.controlAuthorizationId,
-          );
-        }
-        if (operation) {
-          const value = operationSchema.parse(body.data);
-          return await host.operateHuman({
-            environmentId,
-            ...value,
-            toolName:
-              action === "human/observe"
-                ? "gui.observe"
-                : action === "human/input"
-                  ? "gui.act"
-                  : "gui.verify",
-          });
-        }
-        const value = { environmentId, ...sessionSchema.parse(body.data) };
-        return await (action === "human/renew"
-          ? host.renewHuman(value)
-          : host.closeHuman(value));
+        return await run(host, params.data.environmentId, body.data);
       } catch {
         return reply.code(409).send({ error: "linux-environment-unconfirmed" });
       }
     });
   }
+
+  for (const action of ["handoff", "resume"] as const)
+    registerHumanAction(action, controlSchema, (host, environmentId, value) =>
+      host[action](
+        environmentId,
+        value.generation,
+        value.controlAuthorizationId,
+      ),
+    );
+  registerHumanAction(
+    "human/renew",
+    sessionSchema,
+    (host, environmentId, value) =>
+      host.renewHuman({ environmentId, ...value }),
+  );
+  registerHumanAction(
+    "human/close",
+    sessionSchema,
+    (host, environmentId, value) =>
+      host.closeHuman({ environmentId, ...value }),
+  );
+  for (const [action, toolName] of [
+    ["human/observe", "gui.observe"],
+    ["human/input", "gui.act"],
+    ["human/verify", "gui.verify"],
+  ] as const)
+    registerHumanAction(action, operationSchema, (host, environmentId, value) =>
+      host.operateHuman({ environmentId, ...value, toolName }),
+    );
   app.get(
     `${prefix}/human/operations/:operationId`,
     options,

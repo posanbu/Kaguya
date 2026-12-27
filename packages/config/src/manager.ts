@@ -1,23 +1,8 @@
 /**
- * 功能概述：本模块实现 `packages/config` 的文件型 Profile Registry 管理器，
- * 负责以 `index.json` + `profiles/profile_<id>.json` 的双层结构持久化配置，
- * 并提供显式 bootstrap、Profile 生命周期、就绪态解析与失败回滚能力。
- * 主要职责：`open`/`inspect` 负责在不回退到旧版默认语义的前提下读取现有仓库；
- * 其中 `inspect` 必须保持严格只读，只能通过 `lstat` 与 `O_NOFOLLOW` 打开的
- * 文件句柄检查现存 root/index/profile，而不能执行 mkdir/chmod 等目录准备写操作；
- * `bootstrap` 仅在 Registry 路径尚不存在时创建保留 `default` Profile 与 v1 index，
- * 且按“先写 Profile、后发布 index”的顺序落盘；`createProfile` 只创建空 Profile；
- * `replaceProfile` 以完整替换方式写入 Profile 并在 index 写失败时回滚旧内容；
- * `selectProfile` 只更新选中元数据；`deleteProfile` 保护保留 `default` 与当前选中项；
- * `resolveProfileById` 强制调用方显式提供 ID 并在返回前执行 readiness 校验。
- * 代码库关系：本文件消费 `model.ts` 中的 v1 schema、`readiness.ts` 的 readiness
- * 判定与 registry 组合帮助器，以及 `secure-files.ts` 的敏感目录/原子写工具；
- * 它被 `packages/config/src/index.ts` 稳定导出，并由服务启动、WebUI 与测试用例直接依赖。
- * 输入输出与副作用：所有公开写操作都会串行进入 mutation queue，实际修改磁盘中的
- * `index.json` 和对应 Profile 文件；路径必须始终位于受管根目录内，不符合严格 v1 schema 的 index
- * 会在任何目录准备或写入前被拒绝，bootstrap/index 更新失败时只回滚本次尝试创建或替换的
- * Profile 文件，不删除调用方已拥有的根目录；若 bootstrap 的清理删除本身失败，会显式抛出
- * `CONFIG_IO_ERROR` 并保留清理失败 cause，而不是静默吞掉该错误。
+ * 文件型 Profile Registry 管理器（`FileUserConfigManager`），以 `index.json` 与 `profiles/profile_<id>.json`
+ * 管理多套配置及唯一选中的 `selectedProfileId`。
+ * `inspect` 严格只读（使用 `lstat` 与 `O_NOFOLLOW`，绝不创建目录或改权限）；所有写入串行入队，
+ * 遵循“先写 Profile、后发布 index、失败自动回滚”的原子落盘顺序。
  */
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -40,6 +25,7 @@ import {
 import {
   assertPathInside,
   ensureSensitiveDirectory,
+  normalizeFileError,
   readSensitiveJson,
   removeSensitiveFile,
   writeSensitiveJson,
@@ -99,7 +85,9 @@ export class FileUserConfigManager {
     await ensureOpenDirectories(rootDir, profilesDir);
 
     const manager = new FileUserConfigManager(rootDir, index);
-    await manager.#validateReferencedProfiles();
+    await validateReferencedProfiles(rootDir, profilesDir, index, (id) =>
+      manager.#readProfile(id),
+    );
     return manager;
   }
 
@@ -130,12 +118,10 @@ export class FileUserConfigManager {
     );
     await validateManagedDirectoryReadOnly(rootDir);
     await validateManagedDirectoryReadOnly(profilesDir);
-    const selectedProfile = await readProfileReadOnly(
-      rootDir,
-      profilesDir,
-      index.selectedProfileId,
-    );
-    await validateReferencedProfilesReadOnly(rootDir, profilesDir, index);
+    const read = (id: ProfileId) =>
+      readProfileFile(rootDir, profilesDir, id, readManagedJsonReadOnly);
+    const selectedProfile = await read(index.selectedProfileId);
+    await validateReferencedProfiles(rootDir, profilesDir, index, read);
     return withRegistryReadiness(
       index.profiles,
       index.selectedProfileId,
@@ -300,22 +286,17 @@ export class FileUserConfigManager {
   }
 
   #profilePath(profileId: ProfileId): string {
-    const path = join(this.#profilesDir, `profile_${profileId}.json`);
-    assertPathInside(this.#rootDir, path);
-    return path;
+    return profilePath(this.#rootDir, this.#profilesDir, profileId);
   }
 
   async #readProfile(profileId: ProfileId): Promise<UserConfigProfile> {
     this.#requireMetadata(profileId);
-    const path = this.#profilePath(profileId);
-    const profile = parsePersistedProfile(await readSensitiveJson(path), path);
-    if (profile.id !== profileId) {
-      throw new ConfigError(
-        "CONFIG_CORRUPT_STORE",
-        `Configuration profile ID does not match its filename: ${path}`,
-      );
-    }
-    return profile;
+    return readProfileFile(
+      this.#rootDir,
+      this.#profilesDir,
+      profileId,
+      readSensitiveJson,
+    );
   }
 
   async #writeIndex(index: UserConfigIndex): Promise<void> {
@@ -328,30 +309,6 @@ export class FileUserConfigManager {
     }
     assertPathInside(this.#rootDir, this.#indexPath);
     await writeSensitiveJson(this.#indexPath, parsed.data);
-  }
-
-  async #validateReferencedProfiles(): Promise<void> {
-    for (const metadata of this.#index.profiles) {
-      let profile: UserConfigProfile;
-      try {
-        profile = await this.#readProfile(metadata.id);
-      } catch (error) {
-        if (isMissingPath(error)) {
-          throw new ConfigError(
-            "CONFIG_CORRUPT_STORE",
-            "Configuration index references a missing profile",
-          );
-        }
-        throw error;
-      }
-      if (profile.name !== metadata.name) {
-        const path = this.#profilePath(metadata.id);
-        throw new ConfigError(
-          "CONFIG_CORRUPT_STORE",
-          `Configuration profile name does not match the index: ${path}`,
-        );
-      }
-    }
   }
 
   async #createProfile(name: string): Promise<UserConfigProfile> {
@@ -869,41 +826,49 @@ async function readManagedJsonReadOnly(path: string): Promise<unknown> {
         `Configuration JSON is invalid: ${path}`,
       );
     }
-    throw normalizeReadOnlyError("read managed JSON", path, error);
+    throw normalizeFileError("read managed JSON", path, error);
   } finally {
     await handle?.close().catch(() => undefined);
   }
 }
 
-async function readProfileReadOnly(
+function profilePath(
   rootDir: string,
   profilesDir: string,
   profileId: ProfileId,
+) {
+  const path = join(profilesDir, `profile_${profileId}.json`);
+  assertPathInside(rootDir, path);
+  return path;
+}
+
+async function readProfileFile(
+  rootDir: string,
+  profilesDir: string,
+  profileId: ProfileId,
+  read: typeof readSensitiveJson,
 ): Promise<UserConfigProfile> {
-  const profilePath = join(profilesDir, `profile_${profileId}.json`);
-  assertPathInside(rootDir, profilePath);
-  const profile = parsePersistedProfile(
-    await readManagedJsonReadOnly(profilePath),
-    profilePath,
-  );
+  const path = profilePath(rootDir, profilesDir, profileId);
+  const profile = parsePersistedProfile(await read(path), path);
   if (profile.id !== profileId) {
     throw new ConfigError(
       "CONFIG_CORRUPT_STORE",
-      `Configuration profile ID does not match its filename: ${profilePath}`,
+      `Configuration profile ID does not match its filename: ${path}`,
     );
   }
   return profile;
 }
 
-async function validateReferencedProfilesReadOnly(
+async function validateReferencedProfiles(
   rootDir: string,
   profilesDir: string,
   index: UserConfigIndex,
+  read: (id: ProfileId) => Promise<UserConfigProfile>,
 ): Promise<void> {
   for (const metadata of index.profiles) {
     let profile: UserConfigProfile;
     try {
-      profile = await readProfileReadOnly(rootDir, profilesDir, metadata.id);
+      profile = await read(metadata.id);
     } catch (error) {
       if (isMissingPath(error)) {
         throw new ConfigError(
@@ -914,11 +879,10 @@ async function validateReferencedProfilesReadOnly(
       throw error;
     }
     if (profile.name !== metadata.name) {
-      const profilePath = join(profilesDir, `profile_${metadata.id}.json`);
-      assertPathInside(rootDir, profilePath);
+      const path = profilePath(rootDir, profilesDir, metadata.id);
       throw new ConfigError(
         "CONFIG_CORRUPT_STORE",
-        `Configuration profile name does not match the index: ${profilePath}`,
+        `Configuration profile name does not match the index: ${path}`,
       );
     }
   }
@@ -948,21 +912,4 @@ async function assertBootstrapableRoot(rootDir: string): Promise<void> {
     }
     throw error;
   }
-}
-
-function normalizeReadOnlyError(
-  action: string,
-  path: string,
-  error: unknown,
-): ConfigError {
-  const permissionDenied =
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error.code === "EACCES" || error.code === "EPERM");
-  return new ConfigError(
-    permissionDenied ? "CONFIG_PERMISSION_ERROR" : "CONFIG_IO_ERROR",
-    `Failed to ${action}: ${path}`,
-    { cause: error },
-  );
 }

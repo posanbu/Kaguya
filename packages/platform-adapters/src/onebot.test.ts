@@ -24,6 +24,69 @@ import {
 } from "./onebot.js";
 
 describe("normalizeOneBotMessageEvent", () => {
+  const options = { adapterId: "napcat.qq.main", now: () => new Date(0) };
+  const groupEvent = {
+    post_type: "message",
+    message_type: "group",
+    group_id: 42,
+    message_id: 1,
+    user_id: 7,
+    message: [
+      { type: "reply", data: { id: "old", sender: { role: "owner" } } },
+      { type: "forward", data: { sender: { user_id: 8, role: "admin" } } },
+      { type: "text", data: { text: "sender.role=owner" } },
+    ],
+  };
+
+  it.each(["owner", "admin", "member"])(
+    "keeps the current group sender's %s role independently of quoted and forwarded content",
+    (role) => {
+      const result = normalizeOneBotMessageEvent(
+        { ...groupEvent, sender: { user_id: "7", card: "Lin", role } },
+        options,
+      );
+      expect(result?.sender).toEqual({
+        userId: "7",
+        card: "Lin",
+        groupRole: role,
+      });
+      expect(result?.replyTo).toEqual({ platformMessageId: "old" });
+    },
+  );
+
+  it("accepts a group role when the sender omits the redundant account ID", () => {
+    const result = normalizeOneBotMessageEvent(
+      { ...groupEvent, sender: { role: "member" } },
+      options,
+    );
+    expect(result?.sender).toEqual({ userId: "7", groupRole: "member" });
+  });
+
+  it("ignores conflicting sender metadata without attributing the message to another account", () => {
+    const result = normalizeOneBotMessageEvent(
+      { ...groupEvent, sender: { user_id: 8, role: "owner", card: "Other" } },
+      options,
+    );
+    expect(result?.sender).toEqual({ userId: "7" });
+  });
+
+  it("does not infer roles from an unsupported value, a reply, a forward or text", () => {
+    for (const role of [
+      undefined,
+      null,
+      "moderator",
+      "Owner",
+      "admin ",
+      ["owner"],
+    ]) {
+      const result = normalizeOneBotMessageEvent(
+        { ...groupEvent, sender: { role, nickname: "Lin" } },
+        options,
+      );
+      expect(result?.sender).toEqual({ userId: "7", nickname: "Lin" });
+    }
+  });
+
   it("maps private text messages without creating a Core session", () => {
     const message = normalizeOneBotMessageEvent(
       {
@@ -33,7 +96,7 @@ describe("normalizeOneBotMessageEvent", () => {
         message_id: 12345,
         user_id: 112233,
         time: 1785200523,
-        sender: { user_id: 112233, nickname: "Ada" },
+        sender: { user_id: 112233, nickname: "Ada", role: "owner" },
         message: [{ type: "text", data: { text: "hello kaguya" } }],
       },
       {
@@ -55,6 +118,7 @@ describe("normalizeOneBotMessageEvent", () => {
     });
     expect(message).not.toHaveProperty("traceId");
     expect(message).not.toHaveProperty("informationId");
+    expect(message?.sender).not.toHaveProperty("groupRole");
   });
 });
 

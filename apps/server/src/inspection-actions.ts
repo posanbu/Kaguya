@@ -1,9 +1,6 @@
 /**
- * 功能概述：读取 W3 原行动及全部有界回执，分别解释当前状态、取消请求、核对与迟到 MCP 证据。
- * actionSummary 不从模型完成推断效果；verifiedReceipt 校验持久 intent/attempt/result 摘要；
- * late evidence 必须匹配 scope、连接版本、类型化 RPC 与原操作身份，不会修改 unknown/partial。
- * 摘要按显式规范JSON前缀或历史原始JSON格式验证；规范摘要不依赖JSONB返回键序。
- * 代码库关系：inspection-domain 使用本模块，读取现有 action 表与 Information；返回内容统一清理。
+ * 只读投影持久化行动及全部有界回执，分别解释当前状态、取消请求、核对结果与迟到 MCP 证据。
+ * 回执摘要与迟到证据均经严格校验，不会改写既有的 unknown 或 partial 事实。
  */
 import {
   planNativeToolResults,
@@ -24,14 +21,13 @@ import {
   DomainReader,
   denied,
   object,
-  text,
   list,
   reference,
   hasReference,
   serialMap,
 } from "./inspection-domain-common.js";
 
-export const actionSummary = (row: InspectionRow, at: string) => ({
+const actionSummary = (row: InspectionRow, at: string) => ({
   intentId: row.intent_id,
   at,
   state: row.state,
@@ -86,11 +82,7 @@ export async function verifiedReceipt(
   }
 }
 
-export function verifiedLate(
-  f: InspectionFact,
-  row: InspectionRow,
-  scope: string,
-) {
+function verifiedLate(f: InspectionFact, row: InspectionRow, scope: string) {
   const p = f.payload,
     e = object(p.envelope),
     s = object(e.source),
@@ -129,14 +121,17 @@ export function verifiedLate(
 export function actionInspection(d: DomainReader) {
   return {
     actions: (input: unknown) =>
-      d.read(input, "actions", async (r, q, meta, before, cursor) => {
+      d.read(input, "actions", async (r, q, meta, before, paginate) => {
         const facts = await r.facts(
-            ["core.action.intent.v1"],
-            q.scope,
-            before,
-            q.limit + 1,
-          ),
-          page = facts.slice(0, q.limit);
+          ["core.action.intent.v1"],
+          q.scope,
+          before,
+          q.limit + 1,
+        );
+        const { page, nextCursor, truncated } = paginate(
+          facts,
+          (last) => last.position,
+        );
         const items = [];
         for (const f of page) {
           const row = await r.action(f.id, q.scope);
@@ -145,9 +140,8 @@ export function actionInspection(d: DomainReader) {
         return inspectionActionPageSchema.parse({
           ...meta,
           items,
-          nextCursor:
-            facts.length > q.limit ? cursor(page.at(-1)!.position) : null,
-          truncated: facts.length > q.limit,
+          nextCursor,
+          truncated,
         });
       }),
     action: (id: string, input: unknown) =>

@@ -27,6 +27,8 @@ export interface PlatformMessageSender {
   readonly userId: string;
   readonly nickname?: string;
   readonly card?: string;
+  /** 仅描述这条 QQ 群消息发出时的群内身份，不能用于授权。 */
+  readonly groupRole?: "owner" | "admin" | "member";
 }
 
 export type PlatformMessageMention =

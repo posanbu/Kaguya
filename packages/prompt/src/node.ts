@@ -164,6 +164,18 @@ export function validatePromptResourceInventory(
   );
 }
 
+function editableOverridePath(
+  definitions: readonly PromptResourceDefinition[],
+  id: string,
+  root: URL,
+) {
+  const definition = definitionMap(definitions).get(id);
+  if (!definition) throw new Error("Unknown declared Prompt resource");
+  if (definition.mutability !== "editable")
+    throw new PromptTemplateValidationError("readonly_template");
+  return pathFor(root, definition, "local");
+}
+
 export async function writePromptOverride(
   definitions: readonly PromptResourceDefinition[],
   id: string,
@@ -172,11 +184,7 @@ export async function writePromptOverride(
 ): Promise<void> {
   if (Buffer.byteLength(content, "utf8") > MAX_TEMPLATE_BYTES)
     throw new PromptTemplateValidationError("template_too_large");
-  const definition = definitionMap(definitions).get(id);
-  if (!definition) throw new Error("Unknown declared Prompt resource");
-  if (definition.mutability !== "editable")
-    throw new PromptTemplateValidationError("readonly_template");
-  const target = pathFor(root, definition, "local");
+  const target = editableOverridePath(definitions, id, root);
   read(target);
   const temporary = `${fileURLToPath(target)}.${randomUUID()}.tmp`;
   const handle = await open(temporary, "wx", 0o600);
@@ -197,11 +205,7 @@ export async function removePromptOverride(
   id: string,
   root: URL,
 ): Promise<void> {
-  const definition = definitionMap(definitions).get(id);
-  if (!definition) throw new Error("Unknown declared Prompt resource");
-  if (definition.mutability !== "editable")
-    throw new PromptTemplateValidationError("readonly_template");
-  const target = pathFor(root, definition, "local");
+  const target = editableOverridePath(definitions, id, root);
   if (read(target) !== undefined) await unlink(target);
 }
 

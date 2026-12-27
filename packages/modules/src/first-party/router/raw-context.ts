@@ -1,4 +1,5 @@
 /** The immutable two-block Memory context shared by Light and Heavy. */
+import { contextReference } from "../kinds/shared.js";
 import { z, situationEvidenceRecordSchema } from "@kaguya/schema";
 import { defineInformationKind } from "@kaguya/sdk";
 export const frozenRawContextInformationKind = defineInformationKind({
@@ -34,11 +35,7 @@ export const frozenRawContextInformationKind = defineInformationKind({
       multiple: false,
       targetKinds: ["agent.router.turn.context.completed"],
     },
-    "core:context": {
-      required: true,
-      multiple: false,
-      targetKinds: ["core.runtime.context"],
-    },
+    "core:context": contextReference,
   },
   log: {
     enabled: true,
