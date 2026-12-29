@@ -3,7 +3,7 @@
  * 功能概述：定义平台 adapter 与 Core ingress 之间的最小结构契约，
  * 使 Web、NapCat 和 Runtime 只共享正规化内容、外部平台身份与接收回执。
  * 主要职责：`PlatformInboundMessage` 保留 adapter/platform、外部 message ID、
- * occurredAt、sender、destination、mentions 与 raw；`InformationIngress.submit` 是唯一入站能力；
+ * occurredAt、sender、destination、mentions 与 raw；普通文本与可选的撤回通知分开入站；
  * `InboundReceipt` 仅暴露根 information ID 和本次提交观察到的平台投递结果；出站只保留
  * 可表达完整 `OutboundMessageContent` 的 `PlatformOutboundTransport.sendMessage`。
  * 代码库关系：`onebot.ts`/`web.ts` 产生入站结构，`napcat.ts`、Server Web gateway
@@ -84,7 +84,17 @@ export interface InboundReceipt {
   readonly deliveries: readonly PlatformDeliveryReceipt[];
 }
 
+/** 已核对所属账号与会话的外部消息。撤回只传对象标识和时间，不携带正文。 */
+export interface PlatformMessageRecall {
+  readonly platform: "qq";
+  readonly adapterId: string;
+  readonly selfId: string;
+  readonly target: Exclude<PlatformMessageTarget, { kind: "web" }>;
+  readonly platformMessageId: string;
+  readonly occurredAt: string;
+}
 export interface InformationIngress {
+  recall?(input: PlatformMessageRecall): Promise<void>;
   submit(input: PlatformInboundMessage): Promise<InboundReceipt>;
 }
 

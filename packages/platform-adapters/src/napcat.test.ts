@@ -14,7 +14,7 @@ import type {
   InformationIngress,
   PlatformInboundMessage,
 } from "./types.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   NapCatActionClient,
@@ -478,4 +478,317 @@ describe("NapCat reachable directory", () => {
     f.transport.disconnect();
     await expect(pending).rejects.toThrow("directory-unavailable");
   });
+});
+
+it("delivers group and friend recalls separately from message input, binding the signed-in account", async () => {
+  const transport = new FakeTransport();
+  const notices: unknown[] = [];
+  const adapter = new NapCatOneBotAdapter({
+    adapterId: "qq",
+    expectedSelfId: "32",
+    transport,
+    now: () => new Date(0),
+    ingress: {
+      submit: async () => {
+        notices.push("unexpected");
+        throw Error("not text");
+      },
+      recall: async (event) => {
+        notices.push(event);
+      },
+    },
+  });
+  await adapter.start();
+  const event = {
+    post_type: "notice",
+    notice_type: "group_recall",
+    self_id: 32,
+    group_id: 48,
+    user_id: 7,
+    operator_id: 12,
+    message_id: -115,
+    time: 1,
+  };
+  for (const row of [
+    event,
+    { ...event, notice_type: "friend_recall", group_id: undefined },
+    { ...event, self_id: 31 },
+    { ...event, group_id: undefined },
+    { ...event, echo: "response" },
+    { ...event, message_id: undefined },
+    { ...event, time: 1e80 },
+  ])
+    transport.receive(row);
+  await adapter.stop();
+  const shared = {
+    platform: "qq",
+    adapterId: "qq",
+    selfId: "32",
+    platformMessageId: "-115",
+    occurredAt: "1970-01-01T00:00:01.000Z",
+  };
+  expect(notices).toEqual([
+    { ...shared, target: { kind: "group", groupId: "48" } },
+    { ...shared, target: { kind: "private", userId: "7" } },
+  ]);
+});
+
+function reads() {
+  const transport = new FakeTransport();
+  let seq = 0;
+  const client = new NapCatActionClient({
+    adapterId: "qq",
+    transport,
+    nextEcho: () => String(++seq),
+    timeoutMs: 1000,
+  });
+  const address = {
+    platform: "qq",
+    adapterId: "qq",
+    selfId: "32",
+    destination: { kind: "group", groupId: "48" },
+  } as const;
+  const signal = new AbortController();
+  function reply(data: unknown) {
+    const { echo } = transport.sent.at(-1) as { echo: string };
+    transport.receive({ echo, status: "ok", retcode: 0, data });
+  }
+  return { transport, client, address, signal, reply };
+}
+it("checks returned message scope, removes transport fields and never treats an active read as text", async () => {
+  const { transport, client, address, signal, reply } = reads();
+  const read = () =>
+    client.readConversation(
+      address,
+      { kind: "message", platformMessageId: "-18" },
+      signal.signal,
+    );
+  const first = read();
+  expect(transport.sent.at(-1)).toMatchObject({
+    action: "get_msg",
+    params: { message_id: -18 },
+  });
+  const row = {
+    message_type: "group",
+    self_id: 32,
+    group_id: 48,
+    message_id: -18,
+    user_id: 7,
+    sender: { user_id: 7, card: "M", role: "admin", area: "private" },
+    time: 1,
+    message: [
+      { type: "text", data: { text: "ok" } },
+      { type: "image", data: { url: "private" } },
+    ],
+    raw_message: "private",
+  };
+  reply(row);
+  const r = await first;
+  expect(r).toMatchObject({
+    status: "ok",
+    items: [
+      {
+        kind: "message",
+        platformMessageId: "-18",
+        text: "ok[image]",
+        sender: { card: "M", groupRole: "admin" },
+      },
+    ],
+  });
+  expect(JSON.stringify(r)).not.toContain("private");
+  for (const other of [
+    { group_id: 49 },
+    { self_id: 34 },
+    { message_id: -19 },
+    { group_id: undefined },
+    { message_type: "private" },
+  ]) {
+    const pending = read();
+    reply({ ...row, ...other });
+    expect(await pending).toMatchObject({ status: "denied", items: [] });
+  }
+  const long = read();
+  reply({ ...row, message: "x".repeat(4001) });
+  const clipped = await long;
+  expect(clipped).toMatchObject({
+    status: "partial",
+    items: [{ text: "x".repeat(4000) }],
+  });
+  const cancelled = read();
+  signal.abort();
+  expect(await cancelled).toMatchObject({ status: "cancelled", items: [] });
+  reply(row);
+  expect(transport.sent).toHaveLength(8);
+});
+
+it("paginates history within one account, counts gaps, distinguishes missing support and rejects cross-peer rows", async () => {
+  const { transport, client, address, signal, reply } = reads();
+  const row = {
+    message_type: "group",
+    self_id: 32,
+    group_id: 48,
+    user_id: 7,
+    sender: { user_id: 7 },
+    time: 10,
+    message: "hi",
+  };
+  const group = client.readConversation(
+    address,
+    { kind: "history", limit: 2, cursor: "20" },
+    signal.signal,
+  );
+  expect(transport.sent.at(-1)).toMatchObject({
+    action: "get_group_msg_history",
+    params: { message_seq: "20", count: 3, group_id: "48" },
+  });
+  reply({
+    messages: [
+      { ...row, message_id: 1, message_seq: 18 },
+      { ...row, message_id: 2, message_seq: 19 },
+      { ...row, message_id: 3, message_seq: 20 },
+    ],
+  });
+  expect(await group).toMatchObject({
+    status: "ok",
+    next: "18",
+    items: [{ platformMessageId: "2" }, { platformMessageId: "1" }],
+  });
+  const friend = {
+    ...address,
+    destination: { kind: "private", userId: "7" },
+  } as const;
+  const pm = () =>
+    client.readConversation(
+      friend,
+      { kind: "history", limit: 3 },
+      signal.signal,
+    );
+  const wrong = pm();
+  expect(transport.sent.at(-1)).toMatchObject({
+    action: "get_friend_msg_history",
+    params: { user_id: "7", count: 4 },
+  });
+  reply({
+    messages: [
+      {
+        ...row,
+        group_id: undefined,
+        message_type: "private",
+        message_id: 5,
+        target_id: 68,
+      },
+    ],
+  });
+  expect((await wrong).status).toBe("denied");
+  const empty = pm();
+  reply({ messages: [] });
+  expect(await empty).toEqual({ status: "ok", items: [] });
+  const unavailable = pm();
+  transport.receive({
+    echo: (transport.sent.at(-1) as { echo: string }).echo,
+    retcode: 1404,
+    status: "failed",
+  });
+  expect((await unavailable).status).toBe("unsupported");
+  const missing = pm();
+  reply({
+    messages: [
+      { ...row, group_id: undefined, message_type: "private", message_id: 9 },
+    ],
+  });
+  expect(await missing).toMatchObject({
+    status: "partial",
+    items: [{ text: "hi" }],
+  });
+  await expect(
+    client.readConversation(
+      address,
+      { kind: "history", limit: 500 },
+      signal.signal,
+    ),
+  ).resolves.toMatchObject({ status: "denied" });
+  expect(transport.sent.length).toBe(5);
+});
+
+it("bounds directories and expands only a forward referenced by a verified parent", async () => {
+  const { client, address, transport, signal, reply } = reads();
+  const read = (q: import("./conversation.js").ConversationQuery) =>
+    client.readConversation(address, q, signal.signal);
+  const member = read({ kind: "member", userId: "7" });
+  expect(transport.sent.at(-1)).toMatchObject({
+    action: "get_group_member_info",
+    params: { group_id: "48", user_id: "7" },
+  });
+  const card = {
+    group_id: 48,
+    user_id: 7,
+    card: "M",
+    nickname: "K",
+    role: "owner",
+    age: 19,
+  };
+  reply(card);
+  expect(await member).toEqual({
+    status: "ok",
+    items: [
+      {
+        kind: "member",
+        sender: { userId: "7", card: "M", nickname: "K", groupRole: "owner" },
+      },
+    ],
+  });
+  const wrong = read({ kind: "member", userId: "9" });
+  reply(card);
+  expect((await wrong).status).toBe("denied");
+  const group = read({ kind: "conversation" });
+  reply({ group_id: 48, group_name: "G", member_count: 20, secret: "no" });
+  expect(await group).toEqual({
+    status: "ok",
+    items: [{ kind: "conversation", name: "G", memberCount: 20 }],
+  });
+  const members = read({ kind: "members", limit: 1 });
+  reply([card, { ...card, user_id: 8 }]);
+  expect(await members).toMatchObject({
+    status: "partial",
+    items: [{ kind: "member" }],
+  });
+  const open = () =>
+    read({ kind: "forward", platformMessageId: "31", limit: 1 });
+  const row = {
+    message_id: 31,
+    group_id: 48,
+    message_type: "group",
+    user_id: 7,
+    sender: { user_id: 7 },
+    time: 1,
+    message: [{ type: "forward", data: { id: "abc" } }],
+  };
+  const blocked = open();
+  reply({ ...row, group_id: 49 });
+  expect((await blocked).status).toBe("denied");
+  const thread = open();
+  reply(row);
+  await vi.waitFor(() =>
+    expect(transport.sent.at(-1)).toMatchObject({
+      action: "get_forward_msg",
+      params: { id: "abc" },
+    }),
+  );
+  reply({
+    message: [
+      {
+        type: "node",
+        data: {
+          name: "M",
+          content: [{ type: "text", data: { text: "short" } }],
+        },
+      },
+      { type: "node", data: { name: "K", content: "next" } },
+    ],
+  });
+  expect(await thread).toEqual({
+    status: "partial",
+    items: [{ kind: "forward", name: "M", text: "short" }],
+  });
+  expect(transport.sent.length).toBe(7);
 });

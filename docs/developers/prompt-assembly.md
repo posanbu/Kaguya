@@ -124,6 +124,8 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 
 :::
 
+显式开启[会话读取](../guide/napcat#按需补查会话)时，QQ 正文任务可收到 `conversation.read` 原生工具声明。模型按需调用，宿主绑定冻结观察中的来源并在下一步传入有界的工具结果。工具数据不是系统指令，不改写根提示词。目录随本次运行冻结，续用内容前再次校验权限与有效期。
+
 普通回复的 Heavy 任务为 `object` Model Task，返回 `{"action":"message","text":"..."}` 或 `{"action":"silent"}`。选择 silent 时记录事实并结束回合，不创建 assistant 或投递。已授权的跨会话发送使用 `text` 模式。Runtime 核对变量的来源 ID，保存最终 `prompt.text`、模板和 digest；结构化任务追加 JSON Schema 协议。请求保存了 `messages` 时，LLM client 使用这些消息，包括已追加的冻结媒体；否则使用保存的 `prompt.text`。这条 Model Task 路径不另传 `system` 字段。[持久化与调用](https://github.com/posanbu/Kaguya/blob/main/packages/runtime/src/model-task.ts)、[LLM client](https://github.com/posanbu/Kaguya/blob/main/packages/llm/src/client.ts)。
 
 ## 查看某一次请求的完整文本

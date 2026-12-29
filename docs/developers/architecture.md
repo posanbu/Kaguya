@@ -121,7 +121,7 @@ selected Profile 的 `runtime.databaseUrl` 是 PostgreSQL 连接真值，必填�
 
 Profile Registry 维护一个全局 `selectedProfileId`。Server 在启动时只读取该 Profile 并构造共享 light/heavy 模型解析器；模块 settings、入站 payload 和信息原子不携带 `profileId`，也没有回退到其他 Profile、Provider 或模型的路径。
 
-同一 Profile 还提供 host、port、Web 路径、CORS、可信代理、限流、日志、allowlist、Memory、平台与插件。应用环境只定位 `KAGUYA_CONFIG_ROOT`。Gateway Token 是每次启动生成的临时 capability，不写入 Profile。NapCat UI/API 只读写 selected Profile 的平台条目。
+同一 Profile 还提供 host、port、Web 路径、CORS、可信代理、限流、日志、allowlist、Memory、平台与插件。启动环境定位 `KAGUYA_CONFIG_ROOT` 并控制可选的宿主工具。Gateway Token 是每次启动生成的临时 capability，不写入 Profile。NapCat UI/API 只读写 selected Profile 的平台条目。
 
 ### 结构化模型输出
 
@@ -152,6 +152,12 @@ Runtime 绑定在启动时固定，修复后重启，不支持热绑定、缓存
 Memory 开启时，composition 自动加入原始写回模块；配置相应 provider 后才加入索引与认知模块。三者均属于 `@kaguya/modules`，使用 Reliable Runner、版本化 Memory capability 和唯一终态。Runtime 只创建仓储、检索策略、宿主 capability 与生命周期，不编写提取或演化规则。Reliable Runner 按订阅保持至多一个在途任务，空闲订阅独立领取下一条，慢后台 provider 不阻塞在线链后续步骤。
 
 原始消息、可重建 pgvector 投影和外部认知结果分层。回填使用有界 keyset page 与显式 continuation；认知只接收同范围的已持久化文档快照。在线 Router 仅消费此前已完成且带直接证据的快照。详细配置与限制见 [Memory 认知层](./memory.md)。
+
+## 会话对象与读取
+
+NapCat 将普通消息交给 `InformationIngress.submit`，群撤回和好友撤回进入可选的 `recall`。两者由同一入站范围约束。Runtime 对有账号依据的 QQ 对象按平台、适配器、账号、目的会话与消息号去重。撤回先到也能封住原消息的接话机会。原始事件视图按提交位置排除已撤回输入，先前冻结的观察保持原样。
+
+主动读取走独立的 `PlatformConversationReader`。模型只能在宿主授权的观察上选操作，不持有协议连接。查询凭证与撤回均关闭日志投影，结果不回灌到文本消费者。订阅者按自己的断点拉取增量。详见[会话读取与关注](./onebot-duplex#按需读取和持续关注)。
 
 ## 跨会话目标授权
 

@@ -9,6 +9,9 @@ export async function prepareObservationSchema(db: SqlDatabase): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(168247)");
     await tx.exec(`
+      CREATE INDEX IF NOT EXISTS information_message_object_idx
+        ON information_atoms ((left(payload->'source'->>'platformMessageId',128)))
+        WHERE source='runtime:ingress' AND kind IN ('core.message.inbound.text','platform.message.recalled.v1');
       CREATE TABLE IF NOT EXISTS information_scenes (
         scene_id text PRIMARY KEY, address jsonb NOT NULL,
         legacy_scope_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp()

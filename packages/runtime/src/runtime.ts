@@ -15,6 +15,13 @@ import {
   MessageTargetService,
   type AuthorizedMessagePromptRenderer,
 } from "./message-targets.js";
+import {
+  admission,
+  ConversationObservations,
+  externalObject,
+  objectKey,
+  type ConversationAccess,
+} from "./conversation-observation.js";
 import type { TargetDirectory } from "@kaguya/platform-adapters";
 import { GatewayAllowlist } from "./gateway-allowlist.js";
 import { mediaResourceRetentionGuard } from "./media-resource-retention.js";
@@ -72,6 +79,7 @@ import type {
   InformationIngress,
   PlatformDeliveryReceipt,
   PlatformInboundMessage,
+  PlatformMessageRecall,
   PlatformOutboundTransport,
 } from "@kaguya/platform-adapters";
 import type {
@@ -84,6 +92,7 @@ import type {
   PlatformDestination,
 } from "@kaguya/schema";
 import { outboundMessageContentSchema } from "@kaguya/schema";
+import { createNativeConversationTools } from "./native-conversation-tools.js";
 import { createNativeMemoryTools } from "./native-memory-tools.js";
 import {
   NativeToolLoop,
@@ -198,6 +207,7 @@ type KaguyaRuntimeBaseOptions = {
   /** 当前生效的出站策略；未注入时非 Web 默认拒绝。 */
   readonly outboundAllowlist?: GatewayAllowlist;
   readonly targetDirectory?: TargetDirectory;
+  readonly conversationAccess?: ConversationAccess;
   /** 每个关闭阶段等待未完成工作的上限，默认 5000 毫秒。 */
   readonly drainTimeoutMs?: number;
   readonly logger?: KaguyaLogger;
@@ -342,7 +352,12 @@ export class KaguyaRuntime implements InformationIngress {
   readonly #now: () => Date;
   readonly #nextInformationId: InformationIdGenerator;
   readonly #transports = new Map<string, RuntimeTransportRegistration>();
-  readonly #inFlight = new Set<Promise<InboundReceipt>>();
+  readonly #inFlight = new Set<Promise<unknown>>();
+  #conversations: ConversationObservations | undefined;
+  get conversations() {
+    return this.#state === "started" ? this.#conversations?.api : undefined;
+  }
+  readonly #incoming = new Map<string, Promise<InboundReceipt>>();
   readonly #deliveriesByContext = new Map<
     InformationId,
     PlatformDeliveryReceipt[]
@@ -669,6 +684,12 @@ export class KaguyaRuntime implements InformationIngress {
         logProjectionRunner,
       });
       this.#core = core;
+      this.#conversations = new ConversationObservations(
+        core,
+        database.conversations,
+        this.options.conversationAccess,
+        this.#now,
+      );
       this.#messageTargets = new MessageTargetService(
         core,
         this.options.targetDirectory,
@@ -752,10 +773,18 @@ export class KaguyaRuntime implements InformationIngress {
       await database.actions.recoverExpired();
       if (
         this.options.actionProviders?.some((p) =>
-          ["core.native-memory", "core.continuity"].includes(p.id),
+          [
+            "core.native-memory",
+            "core.continuity",
+            "core.conversation",
+          ].includes(p.id),
         ) ||
         this.options.nativeTools?.registrations.some((t) =>
-          ["core.native-memory", "core.continuity"].includes(t.providerId),
+          [
+            "core.native-memory",
+            "core.continuity",
+            "core.conversation",
+          ].includes(t.providerId),
         )
       )
         throw new Error("Reserved native Memory provider");
@@ -763,15 +792,21 @@ export class KaguyaRuntime implements InformationIngress {
         this.options.nativeTools?.memory && memoryEnabled
           ? createNativeMemoryTools(database)
           : undefined;
+      const conversationTools =
+        this.options.nativeTools?.conversation &&
+        this.options.conversationAccess
+          ? createNativeConversationTools(database, this.#conversations)
+          : undefined;
       let nativeOptions =
-        this.options.nativeTools && memoryTools
+        this.options.nativeTools && (memoryTools || conversationTools)
           ? {
               ...this.options,
               nativeTools: {
                 ...this.options.nativeTools,
                 registrations: [
                   ...this.options.nativeTools.registrations,
-                  ...memoryTools.registrations,
+                  ...(memoryTools?.registrations ?? []),
+                  ...(conversationTools?.registrations ?? []),
                 ],
               },
             }
@@ -840,6 +875,7 @@ export class KaguyaRuntime implements InformationIngress {
         providers: [
           ...(this.options.actionProviders ?? []),
           ...(memoryTools ? [memoryTools.provider] : []),
+          ...(conversationTools ? [conversationTools.provider] : []),
           ...(continuityTools ? [continuityTools.provider] : []),
         ],
         core,
@@ -1069,13 +1105,29 @@ export class KaguyaRuntime implements InformationIngress {
     if (this.#state !== "started") {
       return Promise.reject(new RuntimeUnavailableError());
     }
-    const operation = this.#submit(input);
+    const source = externalObject(input);
+    const key = source && objectKey(source);
+    const pending = key && this.#incoming.get(key);
+    if (pending) return pending;
+    const operation = this.#submit(input, source);
     this.#inFlight.add(operation);
-    void operation.then(
-      () => this.#inFlight.delete(operation),
-      () => this.#inFlight.delete(operation),
-    );
+    if (key) this.#incoming.set(key, operation);
+    const release = () => {
+      this.#inFlight.delete(operation);
+      if (key) this.#incoming.delete(key);
+    };
+    void operation.then(release, release);
     return operation;
+  }
+
+  recall(input: PlatformMessageRecall): Promise<void> {
+    if (!this.conversations)
+      return Promise.reject(new RuntimeUnavailableError());
+    const action = this.#conversations!.recall(input);
+    this.#inFlight.add(action);
+    const release = () => this.#inFlight.delete(action);
+    void action.then(release, release);
+    return action;
   }
 
   close(options: { drain?: boolean } = {}): Promise<void> {
@@ -1085,6 +1137,7 @@ export class KaguyaRuntime implements InformationIngress {
     const starting =
       this.#state === "starting" ? this.#startPromise : undefined;
     this.#state = "closing";
+    this.#conversations?.close();
     this.#closePromise = (async () => {
       await this.#actionExecutor?.close();
       // scheduler 必须先停止，随后再让 ModuleHost abort 正在等待的启动或 handler。
@@ -1267,16 +1320,25 @@ export class KaguyaRuntime implements InformationIngress {
     }
   }
 
-  async #submit(input: PlatformInboundMessage): Promise<InboundReceipt> {
+  async #submit(
+    input: PlatformInboundMessage,
+    source: ReturnType<typeof externalObject>,
+  ): Promise<InboundReceipt> {
     const startedAt = performance.now();
     const appliedRevision = this.#readAppliedRevision();
     const core = required(this.#core, "information core");
-    const context = await core.register(runtimeContextInformationKind, {
-      occurredAt: input.occurredAt,
-      source: "runtime:ingress",
-      payload: {},
-      references: [],
-    });
+    const first =
+      source && (await this.#conversations!.begin(source, input.occurredAt));
+    if (first?.previous)
+      return { rootInformationId: first.root, deliveries: [] };
+    const context = first
+      ? { informationId: first.root }
+      : await core.register(runtimeContextInformationKind, {
+          occurredAt: input.occurredAt,
+          source: "runtime:ingress",
+          payload: {},
+          references: [],
+        });
     const receipts: PlatformDeliveryReceipt[] = [];
     this.#deliveriesByContext.set(context.informationId, receipts);
     try {
@@ -1288,7 +1350,7 @@ export class KaguyaRuntime implements InformationIngress {
         this.options.mediaInput,
       );
       const mediaAt = performance.now();
-      const inbound = await core.register(inboundTextInformationKind, {
+      const registration = {
         occurredAt: input.occurredAt,
         source: "runtime:ingress",
         payload: {
@@ -1329,7 +1391,17 @@ export class KaguyaRuntime implements InformationIngress {
             informationId: context.informationId,
           },
         ],
-      });
+      } as const;
+      const inbound = first
+        ? await core.commitTerminal(
+            admission,
+            first.root,
+            inboundTextInformationKind,
+            registration,
+          )
+        : await core.register(inboundTextInformationKind, registration);
+      if (inbound.kind !== inboundTextInformationKind.kind)
+        return { rootInformationId: context.informationId, deliveries: [] };
       const registeredAt = performance.now();
       this.#runtimeLogger?.info(
         {
@@ -1614,12 +1686,16 @@ export class KaguyaRuntime implements InformationIngress {
             limit: 1,
           })
         ).length > 0;
+      const readGrants = await this.#conversations!.deliveryCheck(
+        action.intent.dependencies.sourceInformationIds,
+      );
       const allowed = await actionStore.canInvoke(
         actionClaim,
         action.intent.scope,
       );
       if (
         !allowed ||
+        !readGrants() ||
         turnClosed ||
         this.#state === "closing" ||
         this.#state === "closed" ||

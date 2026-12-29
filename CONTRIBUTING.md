@@ -66,7 +66,7 @@ Profile Registry 只有一个显式的 `selectedProfileId`。Server 在启动时
 
 日志对象必须提供稳定 `event` 字段，不把用户消息、Prompt、模型回答、HTTP body/headers、完整 provider URL、数据库 URL、凭据或原始 provider Error 写入普通日志。默认 redaction 和安全 serializer 只是兜底；新增字段时仍须检查敏感性并补充不会泄漏的测试。
 
-`apps/server` 是 HTTP composition root。Web 与 NapCat 只持有窄 `InformationIngress.submit()`，不能直接访问数据库、Core 或模块。`POST /api/v1/messages` 的 `202 accepted` 仅表示 HTTP Server 已开始异步提交，不表示模型或投递完成；当前没有回复查询或 SSE。Profile 管理路由与错误码的精确定义见 `docs/reference/http-api.md`。
+`apps/server` 是 HTTP composition root。Web 与 NapCat 的入站只持有窄 `InformationIngress`，包括 `submit()` 与可选的 `recall()`，不能直接访问数据库、Core 或模块。`POST /api/v1/messages` 的 `202 accepted` 仅表示 HTTP Server 已开始异步提交，不表示模型或投递完成；当前没有回复查询或 SSE。Profile 管理路由与错误码的精确定义见 `docs/reference/http-api.md`。
 
 ## 开发命令
 

@@ -59,6 +59,9 @@ export type NativeToolRegistration = {
   independent: boolean;
   /** 宿主权限配置的修订，配置变化必须换版本。 */
   policyVersion: string;
+  /** 宿主按当前上下文缩小目录，并在回放、继续调用前复核短期的只读结果。 */
+  available?(request: ModelTaskRequest<unknown>): boolean;
+  reusable?(observationId: string, value: unknown): Promise<boolean>;
   bind(input: {
     arguments: JsonObject;
     runInformationId: string;
@@ -88,6 +91,7 @@ export interface NativeToolLoopOptions {
   tasks: readonly NativeToolTaskRoute[];
   budget?: Partial<NativeToolBudget>;
   memory?: boolean;
+  conversation?: boolean;
   readArtifact?: NativeArtifactReader;
   guiTasks?: import("./gui-tasks.js").GuiTaskHost;
 }
@@ -302,12 +306,18 @@ export class NativeToolLoop {
         throw new Error("native-tool-route-invalid");
   }
   enabled(request: ModelTaskRequest<unknown>) {
-    return this.deps.options.tasks.find(
+    const task = this.deps.options.tasks.find(
       (t) =>
         t.taskId === request.task.taskId &&
         t.definitionId === request.activation.definitionId &&
         t.routeId === request.selectionPolicy.routeId,
     );
+    if (!task) return;
+    const toolIds = task.toolIds.filter(
+      (id) => this.registrations.get(id)?.available?.(request) ?? true,
+    );
+    if (toolIds.length === task.toolIds.length) return task;
+    return toolIds.length ? { ...task, toolIds } : undefined;
   }
   async existing(request: ModelTaskRequest<unknown>) {
     return this.deps.db.nativeTools.byOrigin(nativeToolOrigin(request));
@@ -602,6 +612,7 @@ export class NativeToolLoop {
       )
         return this.finish(row, "unavailable");
     }
+    const checks: (() => Promise<boolean>)[] = [];
     let transcript: NativeMessage[] | undefined = request.messages;
     let previous:
       | {
@@ -654,6 +665,8 @@ export class NativeToolLoop {
           }))
         )
           return this.finish(row, "unavailable");
+        for (const check of checks)
+          if (!(await check())) return this.finish(row, "unavailable");
         const step = await this.deps.db.nativeTools.freeze(
           {
             runInformationId: row.run_id,
@@ -812,6 +825,10 @@ export class NativeToolLoop {
           const registration =
             declaration && this.registrations.get(declaration.id);
           const value = result.payload.value as any;
+          if (registration?.reusable)
+            checks.push(() =>
+              registration.reusable!(spec.observationId, value),
+            );
           if (registration?.providerId === "core.native-memory") {
             if (value?.result?.memorySnapshot)
               supplements.push(

@@ -54,3 +54,17 @@ export {
 } from "./gui-tasks.js";
 
 export { planNativeToolResults } from "./native-tool-results.js";
+
+export type {
+  ConversationAccess,
+  ConversationPermission,
+  ConversationObservations,
+} from "./conversation-observation.js";
+
+export {
+  conversationReadSchema,
+  type ConversationRead,
+  type ConversationResult,
+} from "./conversation-read.js";
+
+export type { WatchGrant, ConversationChanges } from "./conversation-watch.js";

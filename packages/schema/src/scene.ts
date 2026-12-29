@@ -13,6 +13,17 @@ export interface SceneAddress {
   readonly destination: PlatformDestination;
 }
 
+/** 具体登录账号可见的会话，只用于能证明账号归属的外部对象。 */
+export type ConversationScope = {
+  platform: "qq";
+  adapterId: string;
+  selfId: string;
+  destination: Exclude<PlatformDestination, { kind: "web" }>;
+};
+export type ConversationObject = ConversationScope & {
+  platformMessageId: string;
+};
+
 export function sceneIdentity(address: SceneAddress): string {
   const d = address.destination;
   const id =

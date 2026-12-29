@@ -113,6 +113,21 @@ export class PostgresRawEventStore implements RawContextAccess {
         if (page.rows.length === 0)
           throw new Error("Raw Memory ledger position gap");
         for (const row of page.rows) {
+          // 撤回复用原始事件排除表，保留最早失效位置，先前冻结仍按当时的截止点读取。
+          if (row.kind === "platform.message.recalled.v1") {
+            await tx.query(
+              `
+              INSERT INTO memory_raw_rejections(inbound_information_id,position)
+              SELECT a.information_id,$2::bigint FROM information_atoms r
+              JOIN information_atoms a ON left(a.payload->'source'->>'platformMessageId',128)=left(r.payload->'source'->>'platformMessageId',128)
+                AND a.payload->'source' @> (r.payload->'source')
+              WHERE r.information_id=$1 AND r.source='runtime:ingress'
+                AND a.source='runtime:ingress' AND a.kind='core.message.inbound.text'
+              ON CONFLICT(inbound_information_id) DO UPDATE SET position=LEAST(memory_raw_rejections.position,EXCLUDED.position)`,
+              [row.information_id, row.position],
+            );
+            continue;
+          }
           if (!selectedKinds.has(row.kind)) continue;
           const atom = await this.loadLedgerEvent(tx, row.information_id);
           if (!atom) throw new Error("Raw Memory missing selected event");

@@ -14,6 +14,7 @@ export type {
   PlatformInboundMessage,
   PlatformInboundContentSegment,
   PlatformMessageReplyTo,
+  PlatformMessageRecall,
   PlatformMessageMention,
   PlatformMessageSender,
   PlatformMessageTarget,
@@ -24,6 +25,7 @@ export type {
 export {
   buildOneBotSendAction,
   normalizeOneBotMessageEvent,
+  normalizeOneBotRecall,
   normalizeOneBotCaptureContent,
   type NormalizeOneBotOptions,
   type OneBotActionRequest,
@@ -58,3 +60,5 @@ export type {
 } from "./hosted.js";
 
 export * from "./targets.js";
+
+export type * from "./conversation.js";

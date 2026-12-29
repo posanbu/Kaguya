@@ -187,6 +187,12 @@ export async function startKaguyaServer(
         : {
             configRoot: providedConfig.configRoot,
             development: providedConfig.development,
+            ...(providedConfig.conversationPermissions
+              ? {
+                  conversationPermissions:
+                    providedConfig.conversationPermissions,
+                }
+              : {}),
             ...(providedConfig.nativeMemoryTools
               ? { nativeMemoryTools: true }
               : {}),
@@ -1169,6 +1175,13 @@ function createServerRuntime({
     moduleLifecycle,
     outboundAllowlist: new GatewayAllowlist(config.outboundAllowlist),
     targetDirectory: adapterHost,
+    ...(config.conversationPermissions?.includes("read")
+      ? {
+          conversationAccess: adapterHost.conversationAccess(
+            config.conversationPermissions,
+          ),
+        }
+      : {}),
     database,
     logger,
     ...createServerMediaComposition(
@@ -1186,6 +1199,9 @@ function createServerRuntime({
           ...createGroupLightModelRoutes(profile),
           ...createGuiModelRoutes(mcp, profile),
         ],
+        ...(config.conversationPermissions?.includes("read")
+          ? { nativeConversationTools: true }
+          : {}),
         ...(config.nativeMemoryTools ? { nativeMemoryTools: true } : {}),
         pluginModelTasks: plugins.modelTasks,
         ...createMemoryCompositionOptions(

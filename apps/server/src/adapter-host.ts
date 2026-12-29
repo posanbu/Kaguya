@@ -13,6 +13,7 @@ import {
   AdapterIngressUnavailableError,
   normalizeWebInboundMessage,
   type HostedAdapter,
+  targetKey,
   type TargetDirectorySnapshot,
   type AdapterSnapshot,
   type AdapterHostStatus,
@@ -21,7 +22,11 @@ import {
   type PlatformInboundMessage,
   type RuntimeUnavailableReason,
 } from "@kaguya/platform-adapters";
-import { GatewayAllowlist } from "@kaguya/runtime";
+import {
+  GatewayAllowlist,
+  type ConversationAccess,
+  type ConversationPermission,
+} from "@kaguya/runtime";
 import type { GatewayAllowlistConfig } from "./config.js";
 import type { WebMessageGateway } from "./web-gateway.js";
 import { ConnectedDirectories } from "./connected-directories.js";
@@ -125,6 +130,58 @@ export class AdapterHost {
     this.reason = reason;
     this.updateIngress();
   }
+  /** 入站策略是上界。读取、发现、联网及关注分别授权，均不使用出站许可。 */
+  conversationAccess(
+    grants: readonly ConversationPermission[],
+  ): ConversationAccess {
+    const current: NonNullable<ConversationAccess["current"]> = (scope) => {
+      const view = this.peekTargets(scope.adapterId);
+      if (
+        !view ||
+        view.selfId !== scope.selfId ||
+        !this.allowlist.allowsDestination(scope.platform, scope.destination)
+      )
+        return;
+      const key = targetKey(scope);
+      const candidate = view.candidates.find((t) => targetKey(t) === key);
+      if (!candidate) return;
+      return {
+        generation: view.generation,
+        observedAt: view.observedAt,
+        name: candidate.name,
+        ...(candidate.groupSize
+          ? { memberCount: candidate.groupSize.memberCount }
+          : {}),
+      };
+    };
+    const enabled = new Set(grants);
+    const allows: ConversationAccess["allows"] = (scope, p) =>
+      enabled.has(p) && !!current(scope);
+    return {
+      allows,
+      current,
+      readConversation: async (scope, query, signal) => {
+        const before = this.snapshots.get(scope.adapterId);
+        const view = current(scope);
+        const authorized = () =>
+          allows(scope, "read") &&
+          allows(scope, "query") &&
+          (query.kind !== "members" || allows(scope, "discover"));
+        if (!view || !authorized()) return { status: "denied", items: [] };
+        const provider = this.adapters.get(scope.adapterId)?.conversationReader;
+        if (!provider) return { status: "unsupported", items: [] };
+        const result = await provider.readConversation(scope, query, signal);
+        if (
+          before !== this.snapshots.get(scope.adapterId) ||
+          !authorized() ||
+          view.generation !== current(scope)?.generation
+        )
+          return { status: "denied", items: [] };
+        return result;
+      },
+    };
+  }
+
   /** 只读指定连接已观察到的本地目录，首次查询或过期时返回未知。 */
   peekTargets(adapterId: string) {
     return this.directories.peekTargets(adapterId);
@@ -427,6 +484,20 @@ export class AdapterHost {
     throw new AdapterIngressUnavailableError(reason);
   }
   readonly ingress: InformationIngress = {
+    recall: async (input) => {
+      if (this.stopping || this.paused || !this.runtime)
+        throw new AdapterIngressUnavailableError(
+          this.stopping || this.paused ? "stopping" : this.reason,
+        );
+      const adapter = this.adapters.get(input.adapterId);
+      if (
+        !adapter?.enabled ||
+        adapter.platform !== input.platform ||
+        !this.allowlist.allowsDestination(input.platform, input.target)
+      )
+        throw Error("source-not-allowed");
+      await this.runtime.recall?.(input);
+    },
     submit: async (message) => {
       const runtime = this.assertReady(message);
       if (!this.acceptInbound(message)) throw new Error("source-not-allowed");

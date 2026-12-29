@@ -12,6 +12,8 @@
  * 输入输出与副作用：出站会写 JSON transport 并创建 timeout；入站提交
  * 异常通过可选 callback 报告，context 仅含 adapter ID 和外部 platform message ID。
  */
+import { readOneBotConversation } from "./onebot-reads.js";
+import type { PlatformConversationReader } from "./conversation.js";
 import { randomUUID } from "node:crypto";
 import type {
   TargetDirectory,
@@ -31,6 +33,7 @@ import type {
 import {
   buildOneBotSendAction,
   normalizeOneBotMessageEvent,
+  normalizeOneBotRecall,
 } from "./onebot.js";
 
 export interface JsonMessageTransport {
@@ -80,7 +83,10 @@ interface PendingAction {
 }
 
 export class NapCatActionClient
-  implements PlatformOutboundTransport, TargetDirectory
+  implements
+    PlatformOutboundTransport,
+    TargetDirectory,
+    PlatformConversationReader
 {
   private readonly directoryGeneration = randomUUID();
   private readonly queries = new Map<
@@ -156,22 +162,47 @@ export class NapCatActionClient
     };
   }
 
-  private query(action: string): Promise<unknown> {
-    const echo = `directory:${this.options.nextEcho()}`;
-    return new Promise((resolve, reject) => {
+  readonly readConversation: PlatformConversationReader["readConversation"] =
+    async (scope, query, signal) => {
+      if (scope.adapterId !== this.options.adapterId || scope.platform !== "qq")
+        return { status: "denied", items: [] };
+      return readOneBotConversation(
+        scope,
+        query,
+        (action, params) => this.query(action, params, signal),
+        signal,
+      );
+    };
+
+  private query(
+    action: string,
+    params: Record<string, string | number | boolean> = {},
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const echo = `${signal ? "read" : "directory"}:${this.options.nextEcho()}`;
+    signal?.throwIfAborted();
+    if (this.queries.has(echo)) return Promise.reject(Error("duplicate-echo"));
+    let abort: () => void;
+    return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.queries.delete(echo);
         reject(new Error("directory-unavailable"));
       }, this.options.timeoutMs);
+      abort = () => {
+        clearTimeout(timer);
+        this.queries.delete(echo);
+        reject(Error("cancelled"));
+      };
+      signal?.addEventListener("abort", abort, { once: true });
       this.queries.set(echo, { resolve, reject, timer });
       try {
-        this.options.transport.sendJson({ action, params: {}, echo });
+        this.options.transport.sendJson({ action, params, echo });
       } catch {
         clearTimeout(timer);
         this.queries.delete(echo);
         reject(new Error("directory-unavailable"));
       }
-    });
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
 
   async sendMessage(
@@ -211,7 +242,12 @@ export class NapCatActionClient
         (response.retcode === undefined || response.retcode === 0)
       )
         query.resolve(response.data);
-      else query.reject(new Error("directory-unavailable"));
+      else
+        query.reject(
+          new Error(
+            response.retcode === 1404 ? "unsupported" : "directory-unavailable",
+          ),
+        );
       return;
     }
     const pending = this.pending.get(echo);
@@ -324,6 +360,24 @@ export class NapCatOneBotAdapter {
     if (typeof message === "object" && message !== null && "echo" in message) {
       return;
     }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "post_type" in message &&
+      message.post_type === "notice"
+    ) {
+      const recall = normalizeOneBotRecall(message, this.options);
+      if (
+        recall &&
+        this.options.ingress.recall &&
+        (this.options.expectedSelfId === undefined ||
+          recall.selfId === this.options.expectedSelfId)
+      )
+        this.track(recall.platformMessageId, () =>
+          this.options.ingress.recall!(recall),
+        );
+      return;
+    }
     const inbound = normalizeOneBotMessageEvent(message, {
       adapterId: this.options.adapterId,
       now: this.options.now,
@@ -341,8 +395,17 @@ export class NapCatOneBotAdapter {
       return;
     }
 
+    this.track(inbound.platformMessageId, () =>
+      this.options.ingress.submit(inbound),
+    );
+  }
+
+  private track(
+    platformMessageId: string,
+    submit: () => Promise<unknown>,
+  ): void {
     const dispatch = Promise.resolve()
-      .then(() => this.options.ingress.submit(inbound))
+      .then(submit)
       .then(() => undefined);
     let tracked: Promise<void>;
     tracked = dispatch
@@ -350,7 +413,7 @@ export class NapCatOneBotAdapter {
         try {
           this.options.onInboundError?.(error, {
             adapterId: this.options.adapterId,
-            platformMessageId: inbound.platformMessageId,
+            platformMessageId,
           });
         } catch {
           // Error reporting must not create a second unhandled rejection.
