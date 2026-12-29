@@ -338,9 +338,14 @@ export function createHeavyModule<
       )
     )
       return;
+    // 一个模型结果可能由多个实例处理。只合并同一决定的输出，保留各实例的草稿。
+    // 老草稿沿用原来的登记键，以免在升级后重放。
+    const actionId = assistantPayload.messageActionId;
     await context.registerOnce(
-      "kaguya.heavy.authorized-output.v1",
-      `${context.instanceId}:${assistant.informationId}`,
+      actionId
+        ? "kaguya.heavy.authorized-output.v2"
+        : "kaguya.heavy.authorized-output.v1",
+      actionId ?? `${context.instanceId}:${assistant.informationId}`,
       authorizedAssistantOutputInformationKind,
       {
         ...(context.sourceAtom.informationId === assistant.informationId
@@ -801,6 +806,7 @@ export function createHeavyModule<
                     : {}),
                   source: message.payload.target,
                   originatingModuleInstanceId: context.instanceId,
+                  messageActionId: completed.informationId,
                   turn: message.payload.turn,
                   ...(speech ? { speech } : {}),
                 },

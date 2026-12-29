@@ -191,6 +191,12 @@ Light、Heavy 和 JSON Schema 协议的生产模板原文与装配入口见 [LLM
 
 需要背景时单独声明 `conversationContextCapability`，调用 `conversation(turn)` 读取有来源的冻结事实。该能力不提供在线目录、路由、投递或批准操作。Router 可以读取受限候选，普通 Heavy 只把 `background` 写入正文提示词。旧装配仍可通过原有授权实现的可选 `conversation` 方法提供背景，新装配优先使用独立能力。冻结 Kind、引用关系和旧事实的读取方式不变。
 
+## 从实际入站登记观察
+
+可信宿主可用 `ObservationAccess.freezeNext` 的 `capture: "ingress"` 为一个会话冻结 `core.message.inbound.text`，结果种类固定为 `agent.action.decision.v1`。存储层按登记顺序读取实际入站，核对会话和同一登录身份，生成只含依据引用的证明。不能同时传入自备的 `manifest` 或额外上下文。脚本无需构造模型返回。
+
+只有宿主能将观察交给[受限消息入口](./continuous/action-lifecycle#从入站观察提交消息)。不要把数据库、完整账本或策略回调注入第三方模块。普通模块仍通过已声明的能力读取。已获准读取、已完成观察、已批准发送和平台已送达分别留证。
+
 ## Message Intent 与 Heavy
 
 观察完成、硬门禁通过且 Light 判定 message 后，Router 为一个冻结 turn 确定性创建一次 `agent.router.message.intent.requested`。其严格 payload 包含 `target: { adapterId, platform, destination }`、`turn: { candidateInformationId, claimInformationId, contextInformationId }` 与 `memoryInformationIds`。`target` 取自冻结 turn 的最新入站来源；意图本身不复制源正文、源平台消息 ID、发送者信息或引用标记。
@@ -262,6 +268,8 @@ pnpm test:persistence
 配置装配中的字段验证失败使用 `ModuleConfigurationError`，提供稳定的 `MODULE_SETTINGS_INVALID`、阶段、实例与字段路径，不回显字段值。
 
 ### 输出插件保留分段元数据
+
+同一次模型生成的结果可能被多个写作实例处理。Heavy 在各份 `core.message.assistant.text` 草稿中保留该结果的 `messageActionId`，据此只登记一次授权输出。新的生成结果使用新的编号，包括同一会话中重复相同文字的两次发言。处理草稿时要保留已有编号，旧草稿缺少该字段时沿用原登记方式。
 
 接管 `core.message.assistant.authorized` 的输出插件必须将正文中的可选 `speech` 元数据原样写入最终投递请求，文字回退也使用同一元数据。Heavy 根据真实投递成功回执接续生成下一段；合成完成或资源就绪不能代替平台发送结果。插件仍使用原 assistant 的因果来源，并保留正文授权和目标校验。
 

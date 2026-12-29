@@ -45,7 +45,7 @@ export async function checkActionDependencies(
       contract: any;
     }>(
       `SELECT o.manifest,o.complete,o.replacement_observation_id replacement,p.contract FROM information_observations o
-     JOIN information_observation_progress p USING(stream_id) WHERE observation_id=$1`,
+     JOIN information_observation_progress p USING(stream_id) WHERE observation_id=$1 AND o.status<>'failed'`,
       [input.observationId],
     )
   ).rows[0];

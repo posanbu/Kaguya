@@ -173,3 +173,37 @@ describe("raw event projection and two-block freeze", () => {
     expect(frozen.currentScope.text).toContain("recent-usable");
   });
 });
+
+it("isolates a prompt audience by login and conversation, including forged unread ids, without changing the host timeline", async () => {
+  const { db, add } = await setup();
+  for (const [id, from, login] of [
+    ["visible", scope, "my-login"],
+    ["other-login", scope, "other-login"],
+    ["private-cross", other, "my-login"],
+  ] as const) {
+    const row = message(id, from);
+    await add(id, "core.message.inbound.text", {
+      ...row,
+      source: { ...row.source, selfId: login },
+    });
+  }
+  await add("turn", "agent.router.turn.context.completed", {});
+  const input = {
+    turnInformationId: "turn",
+    asOf: at,
+    scope: { ...scope, selfId: "my-login" },
+    unreadInformationIds: ["visible"],
+    audience: "current" as const,
+  };
+  const frozen = await db.rawEvents.freeze(input);
+  expect(frozen.currentScope.text).toContain("visible");
+  expect(JSON.stringify(frozen)).not.toMatch(/other-login|private-cross/);
+  expect(frozen.global.informationIds).toEqual([]);
+  for (const id of ["other-login", "private-cross"])
+    await expect(
+      db.rawEvents.freeze({ ...input, unreadInformationIds: [id] }),
+    ).rejects.toThrow();
+  expect((await read(db.rawEvents, "turn")).global.text).toContain(
+    "private-cross",
+  );
+});

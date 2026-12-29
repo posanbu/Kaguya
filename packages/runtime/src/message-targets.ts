@@ -68,7 +68,9 @@ export type AuthorizedMessagePromptRenderer = (input: {
   readonly instruction: PromptVariable;
   readonly background?: PromptVariable;
 }) => CompiledPrompt;
+type Disclosure = (phase: "instruction" | "message", text: string) => boolean;
 interface Approval extends Candidate {
+  disclosure?: Disclosure;
   candidateId: InformationId;
   authorizationId: InformationId;
   intentId?: InformationId;
@@ -175,6 +177,12 @@ export class MessageTargetService implements MessageAuthorization {
       projectMs: number;
       registerMs: number;
     }) => void,
+    private readonly checkDisclosure?: (
+      claimId: string,
+      anchorId: string,
+      target: MessageTarget,
+      decisionId: string,
+    ) => Promise<Disclosure>,
   ) {}
   close(): void {
     this.#closed = true;
@@ -356,6 +364,17 @@ export class MessageTargetService implements MessageAuthorization {
       platform: candidate.target.platform,
       destination: candidate.target.destination,
     };
+    const disclosure = await this.checkDisclosure?.(
+      payload.claimInformationId,
+      payload.inputs.at(-1)?.informationId ?? "",
+      target,
+      decision.informationId,
+    ).catch(() => undefined);
+    if (
+      this.checkDisclosure &&
+      !disclosure?.("instruction", action.target.instruction)
+    )
+      return fail("target-authorization-required");
     const provenance = {
       candidateInformationId: payload.candidateInformationId,
       claimInformationId: payload.claimInformationId,
@@ -389,6 +408,7 @@ export class MessageTargetService implements MessageAuthorization {
       candidateId: payload.candidateInformationId,
       confirmed: true,
       automatic: true,
+      ...(disclosure ? { disclosure } : {}),
       conversationId: conversation.informationId,
       targetReference: action.target.reference,
     };
@@ -826,6 +846,11 @@ export class MessageTargetService implements MessageAuthorization {
     const approval = await this.approved(intent);
     if (!approval) return undefined;
     const frozen = await this.read(approval.authorizationId);
+    if (
+      approval.disclosure &&
+      !approval.disclosure("instruction", String(frozen.payload.instruction))
+    )
+      throw new Error("target-authorization-required");
     const conversation = approval.conversationId
       ? await this.read(approval.conversationId)
       : undefined;
@@ -846,7 +871,7 @@ export class MessageTargetService implements MessageAuthorization {
                 name: "background",
                 content: JSON.stringify(
                   (() => {
-                    const { background, resolution } =
+                    const { resolution } =
                       conversationContextInformationKind.payloadSchema.parse(
                         conversation.payload,
                       );
@@ -857,8 +882,7 @@ export class MessageTargetService implements MessageAuthorization {
                         item.reference === approval.targetReference,
                     );
                     return {
-                      scope: background.scope,
-                      name: background.name,
+                      scope: approval.target.destination.kind,
                       ...(group
                         ? {
                             targetGroup: {
@@ -867,12 +891,6 @@ export class MessageTargetService implements MessageAuthorization {
                             },
                           }
                         : {}),
-                      participants: background.participants.map((p) => ({
-                        label: p.label,
-                        name: p.name,
-                        relation: p.relation,
-                        identityStatus: p.identityStatus,
-                      })),
                     };
                   })(),
                 ),
@@ -893,7 +911,10 @@ export class MessageTargetService implements MessageAuthorization {
     const source = assistant.payload.source as unknown as MessageTarget;
     if (
       targetKey(source) !== targetKey(approval.target) ||
-      typeof assistant.payload.text !== "string"
+      typeof assistant.payload.text !== "string" ||
+      (approval.disclosure &&
+        (assistant.payload.contentSegments !== undefined ||
+          !approval.disclosure("message", assistant.payload.text)))
     )
       throw new Error("target-authorization-required");
     if (assistant.payload.text.length === 0) {
@@ -980,6 +1001,9 @@ export class MessageTargetService implements MessageAuthorization {
       !this.#closed &&
       (!approval ||
         (approval.expires > this.now().getTime() &&
+          (!approval.disclosure ||
+            (!!approval.text &&
+              approval.disclosure("message", approval.text))) &&
           this.allowlist.allowsDestination(
             approval.target.platform,
             approval.target.destination,
@@ -1015,6 +1039,10 @@ export class MessageTargetService implements MessageAuthorization {
       const approvedText = message.kind === "reply" ? undefined : message.text;
       if (
         !approval.confirmed ||
+        (approval.disclosure &&
+          (message.kind !== "text" ||
+            message.expression !== undefined ||
+            !approval.disclosure("message", message.text))) ||
         approvedText !== approval.text ||
         (approval.deliveryId && approval.deliveryId !== request.informationId)
       )

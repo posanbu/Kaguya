@@ -30,6 +30,12 @@ export {
 } from "./native-tool-store.js";
 import { PostgresObservationStore } from "./observation-store.js";
 import { prepareObservationSchema } from "./observation-schema.js";
+import { PostgresMessageOperations } from "./message-operations.js";
+export {
+  observedMessageSource,
+  observedMessageNamespace,
+  type MessageGrantProof,
+} from "./message-operations.js";
 import { PostgresActionStore, prepareActionSchema } from "./action-store.js";
 export {
   PostgresActionStore,
@@ -117,6 +123,7 @@ export class KaguyaDatabase {
   readonly continuity: PostgresContinuityStore;
   readonly mediaSources: PostgresMediaSourceStore;
   readonly actions: PostgresActionStore;
+  readonly messageOperations: PostgresMessageOperations;
   readonly nativeTools: PostgresNativeToolStore;
   readonly observations: PostgresObservationStore;
   readonly information: InformationRepository;
@@ -128,6 +135,7 @@ export class KaguyaDatabase {
     this.continuity = new PostgresContinuityStore(sql);
     this.mediaSources = new PostgresMediaSourceStore(sql);
     this.actions = new PostgresActionStore(sql);
+    this.messageOperations = new PostgresMessageOperations(sql);
     this.nativeTools = new PostgresNativeToolStore(sql);
     this.observations = new PostgresObservationStore(sql);
     this.information = new InformationRepository(sql);

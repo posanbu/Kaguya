@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { advanceActivity } from "./activity.js";
+import { advanceActivity, lifecycleForAudience } from "./activity.js";
 const at = (ms: number) => new Date(Date.UTC(2026, 9, 22) + ms).toISOString();
 const tick = { scopeIdleMs: 120000, reason: "pulse" };
 it("coalesces ticks, preserves changes and freezes older snapshots", () => {
@@ -74,4 +74,27 @@ it("does not carry a morning topic into the evening's current activity", () => {
     scopeKey: null,
   });
   expect(morning.timeline.at(-1)?.activity).toBe("observing");
+});
+
+it("preserves the self timeline while hiding other audience identifiers and reasons", () => {
+  const a = advanceActivity(undefined, {
+    ...tick,
+    at: at(0),
+    scopeKey: "private-peer",
+    reason: "private-detail",
+    actual: true,
+  });
+  const b = advanceActivity(a, {
+    ...tick,
+    at: at(1),
+    scopeKey: "group",
+    actual: true,
+  });
+  const view = lifecycleForAudience(b, "group");
+  expect(view.timeline.map((item) => item.inCurrentConversation)).toEqual([
+    false,
+    true,
+  ]);
+  expect(JSON.stringify(view)).not.toMatch(/private-|scopeActivityAt|scopeKey/);
+  expect(b.scopeActivityAt["private-peer"]).toBe(at(0));
 });

@@ -12,6 +12,8 @@ export const situationFrozenInformationKind = defineInformationKind({
       candidateInformationId: z.string().min(1),
       turnInformationId: z.string().min(1),
       rawInformationId: z.string().min(1),
+      /** 旧快照无此字段，不能当作已按账号与会话过滤的历史断点。 */
+      scopeKey: z.string().min(1).exactOptional(),
       historyInformationIds: z.array(z.string()).default([]),
       continuity: z
         .array(

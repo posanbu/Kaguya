@@ -4,7 +4,24 @@
  * Heavy 消费这些不可变 ID，不在下一次模型 dispatch 时另行读取新的事实。
  */
 import { defineInformationSelector } from "@kaguya/sdk";
-import type { DeepReadonly, InformationAtom } from "@kaguya/schema";
+import {
+  sceneIdentity,
+  type SceneAddress,
+  type DeepReadonly,
+  type InformationAtom,
+} from "@kaguya/schema";
+import { messageSourceSchema } from "./kinds/shared.js";
+import { sameMessageTarget } from "./heavy/message-quote.js";
+
+export function historyAudience(
+  source: SceneAddress & { selfId?: string | undefined },
+) {
+  return JSON.stringify([
+    "history.v1",
+    sceneIdentity(source),
+    source.selfId ?? null,
+  ]);
+}
 
 type History = readonly DeepReadonly<InformationAtom>[];
 
@@ -61,13 +78,94 @@ export function deliveryReceipt(history: History, deliveryId: string) {
 export const situationHistorySelector = defineInformationSelector({
   selectorId: "agent.situation.native-history",
   select: async ({ sourceAtom, ledger }) => {
+    const audience = messageSourceSchema.parse(sourceAtom.payload.source);
+    if (audience.platform === "qq" && !audience.selfId) return [];
+    const scopeKey = historyAudience(audience);
     const selected = new Map<string, DeepReadonly<InformationAtom>>();
     const add = (atoms: readonly DeepReadonly<InformationAtom>[]) => {
       for (const atom of atoms) selected.set(atom.informationId, atom);
       return atoms;
     };
+    // 已冻结的同受众尾部包含所有未决操作。保留这些锚点，重读其最新回执并只补齐之后的新增结果。
+    const [previous] = add(
+      await ledger.find({
+        kinds: ["agent.situation.frozen"],
+        scopeKey,
+        throughInformationId: sourceAtom.informationId,
+        registrationOrder: true,
+        order: "desc",
+        limit: 1,
+      }),
+    );
+    const prior = (previous?.payload.historyInformationIds ??
+      []) as readonly string[];
     const completed: DeepReadonly<InformationAtom>[] = [];
-    let afterInformationId: string | undefined;
+    async function consider(page: History) {
+      if (!page.length) return;
+      const ids = [
+        ...new Set(page.map((a) => String(a.payload.sourceInformationId))),
+      ];
+      const sources = await ledger.find({
+        informationIds: ids,
+        throughInformationId: sourceAtom.informationId,
+        limit: 1000,
+      });
+      const contexts = new Set<string>();
+      const eligible = new Map<string, string>();
+      for (const source of sources) {
+        const contextId = (
+          source.payload.turn as { contextInformationId?: string } | undefined
+        )?.contextInformationId;
+        if (
+          !contextId ||
+          (source.payload.target &&
+            !sameMessageTarget(source.payload.target, audience))
+        )
+          continue;
+        eligible.set(source.informationId, contextId);
+        contexts.add(contextId);
+      }
+      if (!contexts.size) return;
+      const turns = await ledger.find({
+        kinds: ["agent.router.turn.context.completed"],
+        informationIds: [...contexts],
+        throughInformationId: sourceAtom.informationId,
+        limit: 1000,
+      });
+      const allowed = new Set(
+        turns
+          .filter((turn) => {
+            const origin = messageSourceSchema.safeParse(turn.payload.source);
+            return origin.success && historyAudience(origin.data) === scopeKey;
+          })
+          .map((turn) => turn.informationId),
+      );
+      // 跨会话只能通过目的会话已送达的文字续接，不携带来源的模型输出、工具结果或人物背景。
+      for (const source of sources) {
+        if (allowed.has(eligible.get(source.informationId) ?? ""))
+          selected.set(source.informationId, source);
+      }
+      completed.push(
+        ...page.filter((a) =>
+          selected.has(String(a.payload.sourceInformationId)),
+        ),
+      );
+    }
+    for (let start = 0; start < prior.length; start += 1000) {
+      await consider(
+        await ledger.find({
+          informationIds: prior.slice(start, start + 1000),
+          kinds: ["core.model.task.completed"],
+          payloadContains: { taskId: "agent.heavy.respond" },
+          throughInformationId: sourceAtom.informationId,
+          registrationOrder: true,
+          order: "asc",
+          limit: 1000,
+        }),
+      );
+    }
+    let afterInformationId = previous?.payload.turnInformationId as
+      string | undefined;
     for (;;) {
       const page = await ledger.find({
         kinds: ["core.model.task.completed"],
@@ -78,7 +176,7 @@ export const situationHistorySelector = defineInformationSelector({
         limit: 1000,
         ...(afterInformationId ? { afterInformationId } : {}),
       });
-      completed.push(...page);
+      await consider(page);
       if (page.length < 1000) break;
       afterInformationId = page.at(-1)!.informationId;
     }
@@ -154,17 +252,11 @@ export const situationHistorySelector = defineInformationSelector({
             limit: 10,
           }),
         );
-      const source = add(
-        await ledger.find({
-          informationIds: [String(atom.payload.sourceInformationId)],
-          limit: 1,
-        }),
-      )[0];
+      const source = selected.get(String(atom.payload.sourceInformationId));
       const contextId = (
         source?.payload.turn as { contextInformationId?: string } | undefined
       )?.contextInformationId;
       if (contextId) {
-        await ledger.find({ informationIds: [contextId], limit: 1 });
         const backgrounds = await ledger.related({
           from: [contextId],
           relation: "core:uses-context",
@@ -208,15 +300,6 @@ export const situationHistorySelector = defineInformationSelector({
           );
       }
     }
-    add(
-      await ledger.find({
-        kinds: ["agent.situation.frozen"],
-        throughInformationId: sourceAtom.informationId,
-        registrationOrder: true,
-        order: "desc",
-        limit: 1,
-      }),
-    );
     // Keep a bounded closed tail and every unresolved action. Original rows remain queryable.
     const retained = new Set<string>();
     for (const atom of selected.values())

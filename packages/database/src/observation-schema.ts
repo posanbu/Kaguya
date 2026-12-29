@@ -40,6 +40,7 @@ export async function prepareObservationSchema(db: SqlDatabase): Promise<void> {
         COALESCE((SELECT max(through_position) FROM information_observations o WHERE o.stream_id=p.stream_id),0));
       ALTER TABLE information_observations ADD COLUMN IF NOT EXISTS operation_key text;
       ALTER TABLE information_observations ADD COLUMN IF NOT EXISTS manifest jsonb;
+      CREATE INDEX IF NOT EXISTS information_observation_run_idx ON information_observations((manifest->>'runInformationId'),through_position DESC);
       ALTER TABLE information_observations ADD COLUMN IF NOT EXISTS received_through bigint;
       ALTER TABLE information_observations ADD COLUMN IF NOT EXISTS complete boolean NOT NULL DEFAULT true;
       ALTER TABLE information_observations ADD COLUMN IF NOT EXISTS deferred_until timestamptz;

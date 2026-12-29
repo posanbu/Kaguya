@@ -239,16 +239,37 @@ export class PostgresRawEventStore implements RawContextAccess {
 
   private async insert(tx: SqlTransaction, atom: RawEvent): Promise<void> {
     let scope = atom.scope;
+    // 已送达的消息属于目的会话。失败的草稿只有来源与目标相同时才可在本会话续接。
+    // 仅凭登记的投递和原观察恢复账号，不借用当前连接回填。
     if (
-      !scope &&
-      ["core.delivery.delivered", "core.delivery.failed"].includes(atom.kind)
+      atom.kind === "core.delivery.delivered" ||
+      atom.kind === "core.delivery.failed"
     ) {
       const requestId = atom.references.find(
         (ref) => ref.relation === "core:status-of",
       )?.informationId;
       if (requestId) {
-        const request = await this.loadLedgerEvent(tx, requestId);
-        scope = request?.scope ?? null;
+        scope ??= (await this.loadLedgerEvent(tx, requestId))?.scope ?? null;
+        if (scope?.platform === "qq") {
+          const receipt = (
+            await tx.query<{ self_id: string | null }>(
+              `SELECT a.payload->'source'->>'selfId' AS self_id FROM information_action_heads h
+           JOIN information_observations o ON o.observation_id=h.input->'dependencies'->>'observationId'
+           JOIN information_atoms a ON a.information_id=o.source_ids->>-1
+           JOIN information_commit_slots s ON s.slot_type='terminal' AND s.namespace='kaguya.delivery.result.v1' AND s.key=$1
+           WHERE h.operation_id='delivery:'||$1 AND h.input->'target'=$2::jsonb AND a.kind='core.message.inbound.text'
+             AND s.information_id=$3 AND a.source='runtime:ingress'
+             AND CASE WHEN $4::boolean THEN h.state='succeeded' ELSE h.state<>'succeeded' AND a.payload->'source' @> $2::jsonb END`,
+              [
+                requestId,
+                JSON.stringify(scope),
+                atom.informationId,
+                atom.kind === "core.delivery.delivered",
+              ],
+            )
+          ).rows[0];
+          if (receipt?.self_id) scope = { ...scope, selfId: receipt.self_id };
+        }
       }
     }
     if (
@@ -289,6 +310,7 @@ export class PostgresRawEventStore implements RawContextAccess {
     asOf: string;
     scope: RawScope;
     unreadInformationIds: readonly string[];
+    audience?: "current";
   }): Promise<FrozenRawContext> {
     const through = await this.projectThrough(input.turnInformationId);
     const end = new Date(input.asOf),
@@ -298,6 +320,13 @@ export class PostgresRawEventStore implements RawContextAccess {
     const base = `is_semantic AND kind IN ('core.message.inbound.text','core.delivery.delivered','core.delivery.failed','memory.identity.chat.scope.binding','memory.identity.platform.account.binding')
       AND position <= $1 AND occurred_at <= $2 AND NOT EXISTS
       (SELECT 1 FROM memory_raw_rejections r WHERE r.inbound_information_id=memory_raw_events.information_id AND r.position <= $1)`;
+    const local = input.audience === "current";
+    const includeAccount = local && input.scope.platform === "qq";
+    const accountFilter = includeAccount
+      ? " AND (CASE WHEN kind='core.message.inbound.text' THEN payload->'source'->>'selfId' ELSE scope->>'selfId' END)=$5::text"
+      : "";
+    const account = includeAccount ? [input.scope.selfId ?? null] : [];
+    const offset = includeAccount ? "$6" : "$5";
     const pageReader =
       (sql: string, values: unknown[]) => async (offset: number) =>
         (await this.database.query<RawRow>(sql, [...values, offset])).rows;
@@ -305,16 +334,17 @@ export class PostgresRawEventStore implements RawContextAccess {
       `SELECT * FROM memory_raw_events WHERE ${base} AND occurred_at >= $3 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $4`,
       [through, end.toISOString(), start.toISOString()],
     );
-    let globalRows = await globalPage(0);
+    // 模型会从 currentScope 得到当前时间线，避免把相同文字再拼进全局区块。
+    let globalRows = local ? [] : await globalPage(0);
     const scopeKey = keyOf(input.scope);
     const scopePage = pageReader(
-      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at >= $4 ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET $5`,
-      [through, end.toISOString(), scopeKey, start.toISOString()],
+      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at >= $4${accountFilter} ORDER BY occurred_at DESC,position DESC LIMIT 1000 OFFSET ${offset}`,
+      [through, end.toISOString(), scopeKey, start.toISOString(), ...account],
     );
     let scopeRows = await scopePage(0);
     const olderPage = pageReader(
-      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at < $4 ORDER BY occurred_at DESC,position DESC LIMIT 300 OFFSET $5`,
-      [through, end.toISOString(), scopeKey, start.toISOString()],
+      `SELECT * FROM memory_raw_events WHERE ${base} AND scope_key=$3 AND occurred_at < $4${accountFilter} ORDER BY occurred_at DESC,position DESC LIMIT 300 OFFSET ${offset}`,
+      [through, end.toISOString(), scopeKey, start.toISOString(), ...account],
     );
     let olderRows = await olderPage(0);
     const unreadCandidates = input.unreadInformationIds.length
@@ -324,7 +354,18 @@ export class PostgresRawEventStore implements RawContextAccess {
         )
       : { rows: [] as RawRow[] };
     if (
-      unreadCandidates.rows.length !== new Set(input.unreadInformationIds).size
+      unreadCandidates.rows.length !==
+        new Set(input.unreadInformationIds).size ||
+      (local &&
+        unreadCandidates.rows.some(
+          (row) =>
+            row.kind !== "core.message.inbound.text" ||
+            !row.scope ||
+            keyOf(row.scope) !== scopeKey ||
+            (includeAccount &&
+              string(object(row.payload.source)?.selfId) !==
+                input.scope.selfId),
+        ))
     )
       throw new Error("Raw Memory unread input is missing");
     const rejectedUnread = input.unreadInformationIds.length

@@ -35,6 +35,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createHttpApplication } from "./app.js";
+import { createInspectionService } from "./inspection.js";
 import type { ServerConfig } from "./config.js";
 import { createWebChatHistory } from "./web-chat.js";
 import { createWebMessageGateway } from "./web-gateway.js";
@@ -96,6 +97,7 @@ async function fixture(
     qq?: boolean;
     expressions?: boolean;
     pacingMs?: number;
+    nativeSubmit?: boolean;
     diagnostics?: () => Record<string, unknown>;
   } = {},
 ) {
@@ -243,6 +245,26 @@ async function fixture(
           ),
         },
       ),
+      ...(options.nativeSubmit
+        ? {
+            messageAuthority: {
+              version: "approved-v1",
+              allows: (input) =>
+                input.consumerId === "agent.situation" &&
+                input.origin === "native",
+            },
+            nativeTools: {
+              registrations: [],
+              tasks: [
+                {
+                  taskId: "agent.heavy.respond",
+                  definitionId: "agent.heavy",
+                  toolIds: ["message.submit"],
+                },
+              ],
+            },
+          }
+        : {}),
     });
     if (options.registerTransport !== false) {
       runtime.registerTransport({
@@ -1063,6 +1085,172 @@ describe("Web private chat through the production information DAG", () => {
     },
     GATED_CONTINUATION_TIMEOUT,
   );
+  it(
+    "keeps each explicit send across a batch and a later tool step, then allows silence",
+    async () => {
+      const send = (id: string, text: string) => ({
+        id,
+        type: "function",
+        function: {
+          name: nativeToolWireName("message.submit", "1"),
+          arguments: JSON.stringify({ text }),
+        },
+      });
+      const f = await fixture({
+        nativeSubmit: true,
+        respond: (_prompt, index) => {
+          if (index === 1)
+            return {
+              nativeToolCalls: [
+                send("first", "哈哈哈"),
+                send("second", "哈哈哈"),
+              ],
+            };
+          if (index === 2)
+            return { nativeToolCalls: [send("third", "后来呢？")] };
+          return { action: "silent" };
+        },
+      });
+      const conversation = randomUUID();
+      const expected = ["听我讲", "哈哈哈", "哈哈哈", "后来呢？"];
+      await f.exchange(conversation, "听我讲", "independent-calls", expected);
+      const calls = f.providerRequests.filter(
+        (r) => r.model === "web-test-heavy",
+      );
+      expect(calls).toHaveLength(3);
+      const results = calls
+        .at(-1)
+        .messages.filter((m: any) => m.role === "tool");
+      expect(results.map((m: any) => m.tool_call_id)).toEqual([
+        "first",
+        "second",
+        "third",
+      ]);
+      for (const result of results)
+        expect(result.content).toContain("submitted");
+      const receipts = await f.database.information.find({
+        kinds: ["core.delivery.delivered", "core.delivery.failed"],
+        limit: 10,
+      });
+      expect(receipts.map((a) => a.kind)).toEqual(
+        Array(3).fill("core.delivery.delivered"),
+      );
+      await f.restart();
+      await f.settle();
+      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual(
+        expected,
+      );
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+
+  it(
+    "delivers an early message.submit and a distinct final answer to the same input",
+    async () => {
+      const transport = createWebOutboundTransport(adapterId);
+      const sends = vi.spyOn(transport, "sendMessage");
+      const f = await fixture({
+        nativeSubmit: true,
+        transport,
+        respond: (_prompt, index) =>
+          index === 1
+            ? {
+                nativeToolCalls: [
+                  {
+                    id: "send-once",
+                    type: "function",
+                    function: {
+                      name: nativeToolWireName("message.submit", "1"),
+                      arguments: JSON.stringify({ text: "early-message" }),
+                    },
+                  },
+                ],
+              }
+            : { action: "message", text: "follow-up-answer" },
+      });
+      const conversation = randomUUID();
+      const expected = ["question", "early-message", "follow-up-answer"];
+      await f.exchange(conversation, "question", "native-message", expected);
+      const calls = f.providerRequests.filter(
+        (r) => r.model === "web-test-heavy",
+      );
+      expect(calls).toHaveLength(2);
+      expect(calls[0].tools.map((t: any) => t.function.name)).toEqual([
+        nativeToolWireName("message.submit", "1"),
+      ]);
+      const output = calls[1].messages.find(
+        (m: any) => m.role === "tool" && m.tool_call_id === "send-once",
+      );
+      expect(output.content).toContain("submitted");
+      expect(output.content).not.toMatch(
+        /early-message|grantId|selfId|userId|adapterId/,
+      );
+      expect(output.content).not.toContain(conversation);
+      const inspector = createInspectionService({
+        database: f.database,
+        ledger: f.database.information,
+        modules: () => f.runtime().inspectModules(),
+        secrets: {},
+      });
+      const {
+        rows: [run],
+      } = await f.database.sql.query<{ id: string; scope: string }>(
+        "SELECT run_id AS id,spec->>'scope' AS scope FROM information_native_tool_runs WHERE calls_count>0 LIMIT 1",
+      );
+      const trace = await inspector.domains.run(run!.id, { scope: run!.scope });
+      expect(trace.calls.some((c) => c.toolId === "message.submit")).toBe(true);
+      expect(JSON.stringify(trace)).not.toContain("early-message");
+      const traceAtoms = await f.database.information.find({
+        kinds: [
+          "core.model.task.completed",
+          "core.model.task.requested",
+          "core.action.intent.v1",
+          "core.action.result.v1",
+          "agent.heavy.tool.result.v1",
+        ],
+        limit: 30,
+      });
+      for (const item of traceAtoms)
+        expect(
+          JSON.stringify(await inspector.detail(item.informationId)),
+          item.kind,
+        ).not.toContain("early-message");
+      const deliveries = await f.database.information.find({
+        kinds: ["core.delivery.delivered", "core.delivery.failed"],
+        limit: 10,
+      });
+      expect(
+        deliveries.filter((a) => a.kind === "core.delivery.delivered"),
+      ).toHaveLength(2);
+      expect(
+        deliveries.filter((a) => a.kind === "core.delivery.failed"),
+      ).toHaveLength(0);
+      const grants = await f.database.sql.query<{
+        proof: Record<string, unknown>;
+      }>("SELECT proof FROM information_message_grants");
+      expect(grants.rows[0]?.proof).toMatchObject({
+        evidenceId: expect.any(String),
+        parentIntentId: expect.any(String),
+        operationId: `native:${grants.rows[0]?.proof.parentIntentId}`,
+        target: { destination: { conversationId: conversation } },
+      });
+      expect(sends).toHaveBeenCalledTimes(2);
+      await f.restart(async () => {
+        // 模拟已有回执、订阅尚未确认的崩溃窗口。两个投递都要重放，不能再次调用传输。
+        const pending = await f.database.sql.query(
+          "UPDATE information_deliveries SET state='pending', available_at=clock_timestamp() WHERE subscription_id='kaguya.runtime.delivery' AND state='acked'",
+        );
+        expect(pending.rowCount).toBe(2);
+      });
+      await f.settle("both original deliveries replayed");
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual(
+        expected,
+      );
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+
   it("returns replies over HTTP, isolates conversations and restores durable history after restart", async () => {
     const f = await fixture();
     const conversationA = randomUUID();
@@ -1105,7 +1293,10 @@ describe("Web private chat through the production information DAG", () => {
     expect(f.composerPrompts).toHaveLength(3);
     expect(f.composerPrompts[2]).toContain("蓝色月亮");
     expect(f.composerPrompts[2]).toContain("Web reply 1");
-    expect(f.composerPrompts[2]).toContain("绿色森林");
+    // 既检查可见历史，也检查真正发给模型的完整请求，包括全局块和原生续接消息。
+    expect(f.composerPrompts[1]).not.toMatch(/蓝色月亮|Web reply 1/);
+    expect(f.composerPrompts[2]).not.toMatch(/绿色森林|Web reply 2/);
+    expect(f.composerPrompts[2]).not.toContain(conversationB);
     const composedText = (
       JSON.parse(f.composerPrompts[2]!) as { content: string }[]
     )

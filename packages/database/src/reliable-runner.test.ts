@@ -438,6 +438,76 @@ it("coalesces concurrent scoped registrations and never reopens an old operation
   ).toEqual([next]);
 });
 
+it("seeks sparse conversation checkpoints on the scope index with the actual find query", async () => {
+  const { db } = await setup();
+  await db.sql.exec(`
+    INSERT INTO information_atoms(information_id,kind,occurred_at,source,payload)
+      SELECT 'earlier-'||i, 'test.output','2026-09-01T00:00:00Z','module:test','{}'::jsonb
+      FROM generate_series(1,12000) i;
+    INSERT INTO information_lifecycle(information_id,kind,scope_key,occurred_at,is_open)
+      SELECT 'earlier-'||i,'test.output',CASE WHEN i=1 THEN 'rare' ELSE 'other' END,
+        '2026-09-01T00:00:00Z'::timestamptz,false FROM generate_series(1,12000) i ORDER BY i;
+    ANALYZE information_lifecycle; ANALYZE information_atoms;
+  `);
+  const plans: { key: unknown; plan: string }[] = [];
+  const transaction = db.sql.transaction.bind(db.sql);
+  const spy = vi.spyOn(db.sql, "transaction").mockImplementation((run) =>
+    transaction((tx) =>
+      run({
+        exec: (s) => tx.exec(s),
+        query: async (text, values) => {
+          if (text.includes("o.scope_key =")) {
+            const explain = await tx.query(
+              "EXPLAIN (ANALYZE, FORMAT JSON) " + text,
+              values,
+            );
+            plans.push({
+              key: values?.[0],
+              plan: JSON.stringify(explain.rows),
+            });
+          }
+          return tx.query(text, values);
+        },
+      }),
+    ),
+  );
+  const query = {
+    kinds: [output.kind],
+    registrationOrder: true,
+    order: "desc" as const,
+    throughInformationId: "earlier-12000",
+    limit: 1,
+  };
+  try {
+    expect(
+      (await db.information.find({ ...query, scopeKey: "rare" })).map(
+        (a) => a.informationId,
+      ),
+    ).toEqual(["earlier-1"]);
+    expect(
+      await db.information.find({ ...query, scopeKey: "missing" }),
+    ).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(plans).toHaveLength(2);
+  for (const { key, plan } of plans) {
+    // ANY(单元素数组) 不保证 PostgreSQL 能推断索引的首列为常量。
+    expect(key).toBe(output.kind);
+    expect(plan).toContain("information_lifecycle_scope_position_idx");
+  }
+  expect(
+    await db.information.find({ ...query, scopeKey: "rare", kinds: [] }),
+  ).toEqual([]);
+  expect(
+    await db.information.find({
+      ...query,
+      scopeKey: "rare",
+      kinds: [source.kind, output.kind],
+    }),
+  ).toHaveLength(1);
+}, 30000);
+
 it("reads one open result beyond 2000 historical candidates using the partial scope index", async () => {
   const { core, db } = await setup();
   // 直接批量构造历史投影，避免把 2000 次网络往返误当成在线 Selector 开销。
