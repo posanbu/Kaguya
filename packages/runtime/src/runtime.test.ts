@@ -241,6 +241,7 @@ async function createRuntime(
       ConstructorParameters<typeof KaguyaRuntime>[0]["mediaResources"]
     >;
     logger: KaguyaLogger;
+    readAppliedRevision: () => string | null;
   }> = {},
 ) {
   const database = await createTestingDatabase();
@@ -365,10 +366,17 @@ describe("KaguyaRuntime", () => {
           },
         },
       });
-      const { runtime, database } = await createRuntime({ logger });
+      const originalRevision = "a".repeat(64);
+      let appliedRevision = originalRevision;
+      const { runtime, database } = await createRuntime({
+        logger,
+        readAppliedRevision: () => appliedRevision,
+      });
       await runtime.start();
 
-      const receipt = await runtime.submit(webMessage("hello observable moon"));
+      const pending = runtime.submit(webMessage("hello observable moon"));
+      appliedRevision = "b".repeat(64);
+      const receipt = await pending;
       await settleDeliveries(database);
       await vi.waitFor(
         () =>
@@ -425,6 +433,7 @@ describe("KaguyaRuntime", () => {
       );
       expect(ingress).toMatchObject({
         contextInformationId: receipt.rootInformationId,
+        appliedRevision: originalRevision,
         scope: "web",
         durationMs: expect.any(Number),
         mediaMs: expect.any(Number),
@@ -477,6 +486,41 @@ describe("KaguyaRuntime", () => {
           }),
         ]),
       );
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "诊断版本读取失败或格式无效时保留入站，不记录原始值",
+    async () => {
+      const lines: string[] = [];
+      const logger = createLogger({
+        service: "runtime-revision-test",
+        level: "info",
+        stream: {
+          write: (line) => {
+            lines.push(line);
+          },
+        },
+      });
+      const readAppliedRevision = vi
+        .fn(() => "invalid-private-value")
+        .mockImplementationOnce(() => {
+          throw new Error("invalid-private-error");
+        });
+      const { runtime } = await createRuntime({ logger, readAppliedRevision });
+      await runtime.start();
+      await runtime.submit(webMessage("first"));
+      await runtime.submit(webMessage("second"));
+      const ingress = lines
+        .flatMap((chunk) => chunk.trim().split("\n"))
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry.event === "runtime.ingress.registered");
+      expect(ingress.map((entry) => entry.appliedRevision)).toEqual([
+        null,
+        null,
+      ]);
+      expect(lines.join("")).not.toContain("invalid-private-");
     },
     TEST_TIMEOUT,
   );

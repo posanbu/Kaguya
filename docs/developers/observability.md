@@ -23,7 +23,7 @@ Kaguya 将可观测性分成三个命名空间，避免把生命周期、临时�
 
 在 info 级别按 `contextInformationId` 关联登记和背景准备，再沿 `informationId` 与事实引用查看模型请求。时间段使用进程内单调时钟，单位为毫秒。
 
-- **runtime.ingress.registered** — `durationMs` 从 Runtime 开始处理输入到入站登记返回。它包含上下文登记、媒体接入 `mediaMs` 和消息登记 `registerMs`。登记返回可能晚于持久提交。
+- **runtime.ingress.registered** — `appliedRevision` 在 Runtime 开始接收消息时读取，对应同一服务进程中[配置生效管理](./configuration-lifecycle)的已应用版本。只保存草稿不会改变它。切换中无法确认或宿主未提供时记为 `null`。同一配置跨进程重启后标识可能改变。`durationMs` 从 Runtime 开始处理输入到入站登记返回，包含上下文登记、媒体接入 `mediaMs` 和消息登记 `registerMs`。登记返回可能晚于持久提交。
 - **runtime.conversation.prepared** — 首次准备背景时分别记录读取 `readMs`、本地投影 `projectMs`、登记 `registerMs`、候选数 `targetCount` 和目录状态 `resolution`。复用已冻结背景不会再次计入准备时间。
 - **model.task.lifecycle** — `requested` 记录中的 `promptBytes` 是已编译提示词文本的 UTF-8 字节数。完整模型请求还可能包含工具、消息、媒体和输出约束。
 
