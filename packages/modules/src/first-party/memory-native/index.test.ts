@@ -129,9 +129,12 @@ describe("native Memory formation", () => {
             ).toHaveLength(1),
           { timeout: 8000, interval: 20 },
         );
-        expect(
-          (await f.all(nativeMemoryRequested.kind))[0]!.references,
-        ).toContainEqual({
+        const requests = await f.all(nativeMemoryRequested.kind);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]!.payload).not.toHaveProperty(
+          "activityReviewIntervalMs",
+        );
+        expect(requests[0]!.references).toContainEqual({
           relation: "core:context",
           informationId: root.informationId,
         });
