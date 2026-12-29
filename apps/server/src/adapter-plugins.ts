@@ -52,6 +52,7 @@ function napCatPlugin(
       ? { configurationError: config.configurationError }
       : {}),
     outboundTransport: napcat,
+    conversationReader: napcat,
     targetDirectory: napcat,
     start: async (report) => {
       reportStatus = report;

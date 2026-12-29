@@ -504,3 +504,78 @@ it("enforces inbound policy at submission even when the adapter skips its filter
   ).rejects.toThrow("source-not-allowed");
   expect(submit).not.toHaveBeenCalled();
 });
+
+it("binds reads and recalls to a granted source and discards a late response after reconnect", async () => {
+  const { host, logs } = fixture();
+  const recall = vi.fn(async () => {});
+  const delivered = Promise.withResolvers<void>();
+  const readConversation = vi.fn(async () => {
+    await delivered.promise;
+    return {
+      status: "ok" as const,
+      items: [{ kind: "conversation" as const, name: "private name" }],
+    };
+  });
+  let notify!: (status: AdapterConnectionStatus) => void;
+  const destination = { kind: "private", userId: "allowed" } as const;
+  const scope = {
+    platform: "qq",
+    adapterId: "qq",
+    selfId: "100",
+    destination,
+  } as const;
+  host.register(
+    adapter("qq", {
+      conversationReader: { readConversation },
+      start: async (fn) => {
+        notify = fn;
+        fn({ connectivity: "connected" });
+      },
+      targetDirectory: {
+        listTargets: async () => ({
+          selfId: "100",
+          generation: "one",
+          candidates: [{ ...scope, name: "here" }],
+        }),
+        isCurrentGeneration: () => true,
+      },
+    }),
+  );
+  host.finalizeRuntime({ submit: vi.fn(), recall });
+  await host.start();
+  await vi.waitFor(() => expect(host.peekTargets("qq")).toBeDefined());
+  const access = host.conversationAccess(["read", "query"]);
+  expect(access.allows(scope, "read")).toBe(true);
+  expect(access.allows({ ...scope, selfId: "101" }, "read")).toBe(false);
+  expect(
+    access.allows(
+      { ...scope, destination: { kind: "private", userId: "x" } },
+      "read",
+    ),
+  ).toBe(false);
+  expect(access.allows(scope, "discover")).toBe(false);
+  expect(access.allows(scope, "watch")).toBe(false);
+  const event = {
+    ...scope,
+    target: scope.destination,
+    platformMessageId: "123",
+    occurredAt: message.occurredAt,
+  };
+  await host.ingress.recall!(event);
+  await expect(
+    host.ingress.recall!({ ...event, adapterId: "other" }),
+  ).rejects.toThrow("source-not-allowed");
+  expect(recall).toHaveBeenCalledTimes(1);
+  const result = access.readConversation!(
+    scope,
+    { kind: "conversation" },
+    new AbortController().signal,
+  );
+  expect(readConversation).toHaveBeenCalledOnce();
+  notify({ connectivity: "disconnected" });
+  notify({ connectivity: "connected" });
+  delivered.resolve();
+  expect(await result).toEqual({ status: "denied", items: [] });
+  expect(JSON.stringify(logs)).not.toContain("private name");
+  await host.stop();
+});

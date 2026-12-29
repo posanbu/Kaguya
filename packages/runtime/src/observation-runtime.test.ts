@@ -320,3 +320,136 @@ for (const postgres of [false, true]) {
     },
   );
 }
+
+for (const postgres of [false, true])
+  it.skipIf(postgres && !url)(
+    `${postgres ? "PostgreSQL" : "PGlite"} resumes text and change streams independently from a pre-deduplication QQ ledger`,
+    async () => {
+      const scope = postgres
+        ? await createPostgresTestingDatabaseScope(url!)
+        : undefined;
+      let database = scope
+        ? await scope.connect()
+        : await createTestingDatabase();
+      const open = () =>
+        new KaguyaRuntime({
+          database,
+          conversationAccess: { allows: () => true },
+          catalog: defineInformationModuleCatalog(),
+          activations: [],
+        });
+      let runtime = open();
+      const target = { kind: "group", groupId: "g" } as const;
+      const platform = {
+        platform: "qq",
+        adapterId: "test",
+        selfId: "account",
+        platformMessageId: "legacy-id",
+        occurredAt: "2026-01-01T00:00:00.000Z",
+      } as const;
+      const old = {
+        ...platform,
+        target,
+        sender: { userId: "x" },
+        text: "first",
+        raw: {},
+        mentions: [],
+      };
+      const text = {
+        ...input,
+        address: { platform: "qq", adapterId: "test", destination: target },
+        kinds: ["core.message.inbound.text"],
+      };
+      try {
+        await database.prepareSchema();
+        await database.information.synchronizeKinds([
+          "core.runtime.context",
+          "core.message.inbound.text",
+          resultKind.kind,
+        ]);
+        const base = { source: "runtime:ingress", occurredAt: old.occurredAt };
+        await database.information.append(
+          freezeInformationAtom({
+            ...base,
+            kind: "core.runtime.context",
+            informationId: "old-root",
+            payload: {},
+            references: [],
+          }),
+          [],
+        );
+        await database.information.append(
+          freezeInformationAtom({
+            ...base,
+            kind: "core.message.inbound.text",
+            informationId: "old-id",
+            payload: {
+              source: {
+                platform: platform.platform,
+                adapterId: platform.adapterId,
+                platformMessageId: old.platformMessageId,
+                selfId: platform.selfId,
+                senderId: "x",
+                destination: target,
+                mentions: [],
+              },
+              text: old.text,
+            },
+            references: [
+              { relation: "core:context", informationId: "old-root" },
+            ],
+          }),
+          [{ relation: "core:context", multiple: false, required: true }],
+        );
+        const page = (await database.observations.freezeNext(text))!;
+        await database.information.append(
+          freezeInformationAtom({
+            ...base,
+            kind: resultKind.kind,
+            informationId: "old-result",
+            payload: { observationId: page.observationId },
+            references: [
+              { relation: "core:uses-context", informationId: "old-id" },
+            ],
+          }),
+          [{ relation: "core:uses-context", multiple: true, required: true }],
+        );
+        await database.observations.finish(page.observationId, "old-result");
+        const prior = await database.observations.progress(text);
+        await runtime.start();
+        expect((await runtime.submit(old)).rootInformationId).toBe("old-root");
+        await runtime.recall({ ...platform, target });
+        await runtime.close();
+        if (scope) {
+          await database.close();
+          database = await scope.reconnect();
+        }
+        runtime = open();
+        await runtime.start();
+        await runtime.submit(old);
+        const observer = runtime.conversations!;
+        const watch = await observer.watch("old-id");
+        expect(await observer.changes(watch.handle!)).toMatchObject({
+          items: [{ kind: "recall" }],
+        });
+        expect(
+          (await observer.read("old-id", { kind: "message" })).status,
+        ).toBe("recalled");
+        expect(await database.observations.progress(text)).toEqual(prior);
+        await runtime.submit({ ...old, platformMessageId: "next" });
+        const next = await database.observations.freezeNext(text);
+        expect(next?.sourceInformationIds).toHaveLength(1);
+        expect(next?.sourceInformationIds).not.toContain("old-id");
+        expect(
+          await database.information.find({ kinds: text.kinds, limit: 5 }),
+        ).toHaveLength(2);
+      } finally {
+        try {
+          await runtime.close();
+        } finally {
+          if (scope) await scope.close();
+          else await database.close();
+        }
+      }
+    },
+  );

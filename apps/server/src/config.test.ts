@@ -168,3 +168,17 @@ function completeProfile(
     ...overrides,
   };
 }
+
+it("separates opt-in conversation permissions from inbound and outbound rules", () => {
+  expect(readServerBootstrapConfig({}).conversationPermissions).toBeUndefined();
+  const boot = readServerBootstrapConfig({
+    KAGUYA_CONVERSATION_ACCESS: "read, query,watch",
+  });
+  expect(
+    createServerConfig(completeProfile(), boot).conversationPermissions,
+  ).toEqual(["read", "query", "watch"]);
+  for (const value of ["read,write", "*", "watch", "query,discover"])
+    expect(() =>
+      readServerBootstrapConfig({ KAGUYA_CONVERSATION_ACCESS: value }),
+    ).toThrow("KAGUYA_CONVERSATION_ACCESS");
+});

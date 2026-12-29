@@ -108,6 +108,60 @@ export function normalizeOneBotCaptureContent(input: unknown):
   };
 }
 
+const noticeId = z
+  .union([
+    z
+      .string()
+      .trim()
+      .regex(/^[1-9][0-9]*$/u),
+    z.number().int().positive(),
+  ])
+  .transform(String);
+const recallSchema = z
+  .object({
+    post_type: z.literal("notice"),
+    self_id: noticeId,
+    message_id: z
+      .union([
+        z
+          .string()
+          .trim()
+          .regex(/^-?[0-9]+$/u),
+        z.number().int(),
+      ])
+      .transform(String),
+    time: z.number().int().nonnegative().max(8640000000000).optional(),
+  })
+  .and(
+    z.discriminatedUnion("notice_type", [
+      z.object({ notice_type: z.literal("group_recall"), group_id: noticeId }),
+      z.object({ notice_type: z.literal("friend_recall"), user_id: noticeId }),
+    ]),
+  );
+
+export function normalizeOneBotRecall(
+  input: unknown,
+  options: NormalizeOneBotOptions,
+): import("./types.js").PlatformMessageRecall | undefined {
+  const parsed = recallSchema.safeParse(input);
+  if (!parsed.success) return;
+  const event = parsed.data;
+  return {
+    platform: "qq",
+    adapterId: options.adapterId,
+    selfId: event.self_id,
+    target:
+      event.notice_type === "group_recall"
+        ? { kind: "group", groupId: event.group_id }
+        : { kind: "private", userId: event.user_id },
+    platformMessageId: event.message_id,
+    occurredAt: (event.time === undefined
+      ? options.now()
+      : new Date(event.time * 1000)
+    ).toISOString(),
+  };
+}
+
 export function normalizeOneBotMessageEvent(
   input: unknown,
   options: NormalizeOneBotOptions,
@@ -436,7 +490,7 @@ function normalizeMention(value: unknown): PlatformMessageMention | undefined {
     : { kind: "user", id: normalized };
 }
 
-function senderFor(
+export function senderFor(
   sender: Record<string, unknown> | undefined,
   eventUserId: string,
   messageType: "private" | "group",

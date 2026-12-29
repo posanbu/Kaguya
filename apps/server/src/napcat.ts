@@ -9,6 +9,7 @@
 import type {
   TargetDirectory,
   TargetDirectorySnapshot,
+  PlatformConversationReader,
 } from "@kaguya/platform-adapters";
 import {
   NapCatActionClient,
@@ -100,7 +101,8 @@ interface NapCatManagedAdapter {
 
 interface NapCatConnection {
   readonly transport: JsonMessageTransport;
-  readonly sender: PlatformOutboundTransport;
+  readonly sender: PlatformOutboundTransport &
+    Partial<PlatformConversationReader>;
   readonly adapter: NapCatManagedAdapter;
 }
 
@@ -166,6 +168,22 @@ export class NapCatConnectionSupervisor implements PlatformOutboundTransport {
     await Promise.allSettled([...this.retirements.values()]);
     await this.options.afterStop?.();
   }
+
+  readonly readConversation: PlatformConversationReader["readConversation"] =
+    async (scope, query, signal) => {
+      const connection = this.connection;
+      if (this.stopping || !connection) return { status: "denied", items: [] };
+      if (!connection.sender.readConversation)
+        return { status: "unsupported", items: [] };
+      const result = await connection.sender.readConversation(
+        scope,
+        query,
+        signal,
+      );
+      if (this.stopping || this.connection !== connection)
+        return { status: "denied", items: [] };
+      return result;
+    };
 
   async listTargets(): Promise<TargetDirectorySnapshot> {
     const connection = this.connection;

@@ -13,6 +13,8 @@ description: 查找服务器运行参数和测试环境变量。
 
 **`NODE_ENV`** — 由启动脚本选择开发或生产资源，不承载持久配置。
 
+**`KAGUYA_CONVERSATION_ACCESS`** — 可选的只读会话权限，默认关闭。以逗号分隔，启用时必须包含 `read`。可另加 `query`（联网补查）、`discover`（列出成员）和 `watch`（宿主短时关注）。未知值和通配符会导致启动校验失败。修改后重启 Server，详见[按需补查会话](../guide/napcat#按需补查会话)。
+
 ## Profile 中的运行参数
 
 完整 `runtime` 只在 Profile 文件中维护。Web Profile API 只投影和更新 `inboundAllowlist`、`outboundAllowlist`；其他运行参数保持隐藏。新建 Profile 继承当前所选方案的 runtime。

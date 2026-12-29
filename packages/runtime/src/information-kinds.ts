@@ -112,6 +112,80 @@ export const runtimeContextInformationKind = defineInformationKind({
   },
 });
 
+export const conversationReadKind = defineInformationKind({
+  kind: "platform.conversation.read.v1",
+  displayName: "会话只读凭证",
+  description:
+    "关联授权来源与查询范围、时间及覆盖状态，不追加为新消息，不记录查询正文或继续读取的凭据。",
+  payloadSchema: z
+    .object({
+      query: z.enum([
+        "message",
+        "reply",
+        "member",
+        "members",
+        "history",
+        "conversation",
+        "forward",
+        "watch",
+        "changes",
+      ]),
+      via: z.enum(["local", "platform"]),
+      generationDigest: z.string().nullable(),
+      status: z.enum([
+        "ok",
+        "partial",
+        "missing",
+        "unsupported",
+        "denied",
+        "failed",
+        "cancelled",
+        "expired",
+        "recalled",
+        "busy",
+      ]),
+      count: z.number().int().min(0).max(20),
+      observedAt: z.iso.datetime(),
+      expiresAt: z.iso.datetime(),
+      more: z.boolean(),
+      limit: z.number().int().positive().max(20),
+      objects: z.array(nonBlankString).max(21),
+    })
+    .strict(),
+  references: {
+    "core:caused-by": {
+      required: true,
+      multiple: false,
+      targetKinds: [inboundTextInformationKind.kind],
+    },
+    "core:context": contextReference,
+  },
+  log: { enabled: false },
+});
+
+export const messageRecalledKind = defineInformationKind({
+  kind: "platform.message.recalled.v1",
+  displayName: "平台消息撤回",
+  description:
+    "撤回使对应消息在后续读取时失效，不修改既有观察，不作为新文本触发发言。",
+  payloadSchema: z
+    .object({
+      source: z
+        .object({
+          platform: z.literal("qq"),
+          adapterId: nonBlankString,
+          selfId: nonBlankString,
+          destination: platformDestinationSchema,
+          platformMessageId: nonBlankString,
+        })
+        .strict(),
+      receivedAt: z.iso.datetime(),
+    })
+    .strict(),
+  references: { "core:context": contextReference },
+  log: { enabled: false },
+});
+
 const safeDeliveryBaseShape = {
   ok: z.boolean(),
   adapterId: nonBlankString,
@@ -673,6 +747,8 @@ export const modelTaskInformationKinds = Object.freeze([
 ] as const);
 
 export const builtInInformationKinds = Object.freeze([
+  messageRecalledKind,
+  conversationReadKind,
   guiTaskRequestedKind,
   guiTaskTerminalKind,
   conversationContextInformationKind,

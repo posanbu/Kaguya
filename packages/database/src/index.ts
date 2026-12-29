@@ -28,6 +28,8 @@ export {
   type NativeToolRunRow,
   type NativeToolCallRow,
 } from "./native-tool-store.js";
+import { PostgresConversationStore } from "./conversation-store.js";
+export * from "./conversation-store.js";
 import { PostgresObservationStore } from "./observation-store.js";
 import { prepareObservationSchema } from "./observation-schema.js";
 import { PostgresActionStore, prepareActionSchema } from "./action-store.js";
@@ -119,6 +121,7 @@ export class KaguyaDatabase {
   readonly actions: PostgresActionStore;
   readonly nativeTools: PostgresNativeToolStore;
   readonly observations: PostgresObservationStore;
+  readonly conversations: PostgresConversationStore;
   readonly information: InformationRepository;
   readonly memoryGraph: PostgresMemoryGraphStore;
   readonly rawEvents: PostgresRawEventStore;
@@ -130,6 +133,7 @@ export class KaguyaDatabase {
     this.actions = new PostgresActionStore(sql);
     this.nativeTools = new PostgresNativeToolStore(sql);
     this.observations = new PostgresObservationStore(sql);
+    this.conversations = new PostgresConversationStore(sql);
     this.information = new InformationRepository(sql);
     this.memoryGraph = new PostgresMemoryGraphStore(sql);
     this.rawEvents = new PostgresRawEventStore(sql);

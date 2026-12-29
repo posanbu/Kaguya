@@ -127,6 +127,7 @@ export const GROUP_LIGHT_ROUTE = {
 export interface MessageCompositionOptions {
   /** 仅宿主配置，工具目录与授权不可从模型输出或 MCP annotations 推导。 */
   readonly nativeMemoryTools?: boolean;
+  readonly nativeConversationTools?: boolean;
   readonly nativeTools?: import("@kaguya/runtime").NativeToolLoopOptions;
   readonly nativeTaskModels?: readonly NativeTaskModelRoute[];
   readonly ai?: UserConfigProfile["ai"];
@@ -275,20 +276,28 @@ export function createMessageComposition(
     throw new Error("Native Memory tools require enabled Memory");
   const nativeTools =
     options.nativeTools ??
-    (options.nativeMemoryTools
+    (options.nativeMemoryTools || options.nativeConversationTools
       ? {
-          memory: true,
+          ...(options.nativeConversationTools ? { conversation: true } : {}),
+          ...(options.nativeMemoryTools ? { memory: true } : {}),
           registrations: [],
           tasks: [
             {
               taskId: "agent.heavy.respond",
               definitionId: "agent.heavy",
               toolIds: [
-                "memory.query",
-                "memory.read",
-                "memory.history",
-                "memory.correct",
-                "memory.record",
+                ...(options.nativeConversationTools
+                  ? ["conversation.read"]
+                  : []),
+                ...(options.nativeMemoryTools
+                  ? [
+                      "memory.query",
+                      "memory.read",
+                      "memory.history",
+                      "memory.correct",
+                      "memory.record",
+                    ]
+                  : []),
               ],
             },
           ],

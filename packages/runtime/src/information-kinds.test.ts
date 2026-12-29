@@ -30,6 +30,8 @@ import {
   modelTaskCancelledInformationKind,
   modelTaskRequestedInformationKind,
   runtimeContextInformationKind,
+  messageRecalledKind,
+  conversationReadKind,
 } from "./information-kinds.js";
 
 import { guiTaskRequestedKind, guiTaskTerminalKind } from "./gui-task-kinds.js";
@@ -275,6 +277,8 @@ describe("runtime information kinds", () => {
 
   it("aggregates every owned definition exactly once", () => {
     expect(builtInInformationKinds.map(({ kind }) => kind)).toEqual([
+      "platform.message.recalled.v1",
+      "platform.conversation.read.v1",
       "agent.gui.task.requested.v1",
       "agent.gui.task.terminal.v1",
       "agent.router.conversation.context.frozen",
@@ -295,6 +299,8 @@ describe("runtime information kinds", () => {
 
   it("reuses the Engine and Runtime boundary definition objects", () => {
     for (const definition of [
+      messageRecalledKind,
+      conversationReadKind,
       guiTaskRequestedKind,
       guiTaskTerminalKind,
       consumerFailedInformationKind,
@@ -303,6 +309,15 @@ describe("runtime information kinds", () => {
     ]) {
       expect(builtInInformationKinds).toContain(definition);
     }
+  });
+
+  it("records source links without publishing conversation identifiers or fetched text to logs", () => {
+    expect(messageRecalledKind.log.enabled).toBe(false);
+    expect(conversationReadKind.log.enabled).toBe(false);
+    expect(conversationReadKind.references["core:caused-by"]).toMatchObject({
+      required: true,
+      targetKinds: [inboundTextInformationKind.kind],
+    });
   });
 
   it("defines direct lifecycle and delivery status links", () => {

@@ -90,6 +90,7 @@ function testConfig(): ServerConfig {
 async function fixture(
   options: {
     nativeMemoryTools?: boolean;
+    conversations?: import("@kaguya/runtime").ConversationAccess;
     registerTransport?: boolean;
     respond?: (prompt: string, index: number) => unknown | Promise<unknown>;
     transport?: PlatformOutboundTransport;
@@ -199,6 +200,9 @@ async function fixture(
     runtime = new KaguyaRuntime({
       database,
       outboundAllowlist: new GatewayAllowlist(["qq:group:*", "qq:private:*"]),
+      ...(options.conversations
+        ? { conversationAccess: options.conversations }
+        : {}),
       ...createMessageComposition(
         ({ modelTier }) => ({
           providerId: "web-test",
@@ -212,6 +216,7 @@ async function fixture(
           },
         }),
         {
+          ...(options.conversations ? { nativeConversationTools: true } : {}),
           ...(options.nativeMemoryTools
             ? { nativeMemoryTools: true, memoryEnabled: true }
             : {}),
@@ -581,6 +586,219 @@ describe("Web private chat through the production information DAG", () => {
       }),
     ).toHaveLength(0);
   });
+  it(
+    "binds a QQ tool to the frozen speaker without exposing an arbitrary recipient, protocol or extra message",
+    async () => {
+      const sent: string[] = [];
+      const f = await fixture({
+        qq: true,
+        conversations: {
+          allows: () => true,
+          readConversation: async (scope, q) => {
+            expect(scope.destination).toEqual({
+              kind: "group",
+              groupId: "here",
+            });
+            expect(q).toEqual({ kind: "member", userId: "user-sensitive-id" });
+            return {
+              status: "ok",
+              items: [
+                {
+                  kind: "member",
+                  sender: {
+                    userId: "user-sensitive-id",
+                    card: "member from the read port",
+                    groupRole: "admin",
+                  },
+                },
+              ],
+            };
+          },
+        },
+        transport: {
+          sendMessage: async (target, m) => {
+            sent.push(m.text);
+            return {
+              ok: true,
+              platform: "qq",
+              adapterId: "napcat.speech.test",
+              target,
+              platformMessageId: "out-1",
+            };
+          },
+        },
+        respond: (_prompt, index) =>
+          index === 1
+            ? {
+                nativeToolCalls: [
+                  {
+                    type: "function",
+                    id: "read-current",
+                    function: {
+                      name: nativeToolWireName("conversation.read", "1"),
+                      arguments: JSON.stringify({
+                        kind: "member",
+                        refresh: true,
+                      }),
+                    },
+                  },
+                ],
+              }
+            : { action: "message", text: "收到" },
+      });
+      await f.runtime().submit({
+        adapterId: "napcat.speech.test",
+        platform: "qq",
+        platformMessageId: "in-1",
+        occurredAt: new Date().toISOString(),
+        selfId: "bot",
+        sender: { userId: "user-sensitive-id" },
+        text: "群名片",
+        mentions: [{ kind: "user", id: "bot" }],
+        target: { kind: "group", groupId: "here" },
+        raw: {},
+      });
+      await f.waitFor(
+        "host conversation read",
+        () => expect(sent).toEqual(["收到"]),
+        durableWait,
+      );
+      const heavy = f.providerRequests.filter(
+        (r) => r.model === "web-test-heavy",
+      );
+      expect(heavy).toHaveLength(2);
+      const declaration = heavy[0].tools.find(
+        (t: any) =>
+          t.function.name === nativeToolWireName("conversation.read", "1"),
+      );
+      expect(declaration.function.parameters.type).toBe("object");
+      expect(JSON.stringify(declaration)).not.toMatch(
+        /userId|adapterId|platformMessageId|groupId|get_group|access_token/,
+      );
+      const result = JSON.stringify(
+        heavy[1].messages.find((m: any) => m.tool_call_id === "read-current"),
+      );
+      expect(result).toContain("member from the read port");
+      expect(result).not.toContain("user-sensitive-id");
+      expect(
+        await f.database.information.find({
+          kinds: ["core.message.inbound.text"],
+          limit: 10,
+        }),
+      ).toHaveLength(1);
+      expect(
+        await f.database.information.find({
+          kinds: ["platform.conversation.read.v1"],
+          limit: 10,
+        }),
+      ).toHaveLength(1);
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+  it.each(["origin", "queried reply", "permission", "connection"])(
+    "cancels a pending QQ message when the %s is invalidated after the model received it",
+    async (object) => {
+      let granted = true,
+        generation = "first";
+
+      const sent: string[] = [];
+      const addr = {
+        adapterId: "napcat.speech.test",
+        platform: "qq",
+        occurredAt: new Date().toISOString(),
+        selfId: "bot",
+        target: { kind: "group", groupId: "here" },
+      } as const;
+      const f = await fixture({
+        qq: true,
+        conversations: {
+          allows: () => granted,
+          current: () => ({
+            generation,
+            observedAt: addr.occurredAt,
+            name: "here",
+          }),
+          readConversation: async () => ({
+            status: "ok",
+            items: [
+              {
+                kind: "message",
+                platformMessageId: "777",
+                text: "remote-read-marker",
+                occurredAt: addr.occurredAt,
+                sender: { userId: "sender" },
+              },
+            ],
+          }),
+        },
+        transport: {
+          sendMessage: async (target, m) => {
+            sent.push(m.text);
+            return {
+              ok: true,
+              platform: "qq",
+              adapterId: addr.adapterId,
+              target,
+              platformMessageId: "out",
+            };
+          },
+        },
+        respond: async (_prompt, index) => {
+          if (index === 1)
+            return {
+              nativeToolCalls: [
+                {
+                  type: "function",
+                  id: "read-reply",
+                  function: {
+                    name: nativeToolWireName("conversation.read", "1"),
+                    arguments: JSON.stringify({ kind: "reply" }),
+                  },
+                },
+              ],
+            };
+          if (object === "permission") granted = false;
+          else if (object === "connection") generation = "second";
+          else
+            await f.runtime().recall({
+              ...addr,
+              platformMessageId: object === "origin" ? "778" : "777",
+            });
+          return { action: "message", text: "must never be sent" };
+        },
+      });
+      await f.runtime().submit({
+        ...addr,
+        platformMessageId: "778",
+        sender: { userId: "user" },
+        text: "引用",
+        replyTo: { platformMessageId: "777" },
+        mentions: [{ kind: "user", id: "bot" }],
+        raw: {},
+      });
+      await f.waitFor(
+        "conditional delivery",
+        async () =>
+          expect(
+            await f.database.information.find({
+              kinds: ["core.delivery.failed", "core.delivery.delivered"],
+              limit: 3,
+            }),
+          ).toHaveLength(1),
+        durableWait,
+      );
+      expect(f.composerPrompts[1]).toContain("remote-read-marker");
+      expect(sent).toEqual([]);
+      expect(
+        await f.database.information.find({
+          kinds: ["core.delivery.failed"],
+          limit: 1,
+        }),
+      ).toHaveLength(1);
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+
   it.each(["group", "private"] as const)(
     "uses the same continuation and authorization path for QQ %s",
     async (kind) => {

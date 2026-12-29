@@ -1,15 +1,17 @@
 /**
+ * KAGUYA_CONVERSATION_ACCESS 按逗号分隔启用只读会话权限，默认不向模型注册。
  * KAGUYA_NATIVE_MEMORY_TOOLS=1 显式启用宿主 Memory 工具；仍要求 Memory 模块启用。
  * createServerConfig 分别读取 inboundAllowlist/outboundAllowlist；不回退旧 gatewayAllowlist 或互相继承。
  * 功能概述：把 selected Profile 的 runtime/platform 配置转换为 Server 唯一启动配置。
- * 主要职责：环境只定位 Profile Registry 并选择开发模式；host、port、PostgreSQL、
+ * 主要职责：环境定位 Profile Registry、指定工具许可与开发模式；host、port、PostgreSQL、
  * Web、限流、日志、allowlist 与 NapCat 全部来自 selected Profile。Gateway Token 每次
- * 进程启动随机生成，不持久化。环境变量只负责定位 Registry 与选择开发模式。
+ * 进程启动随机生成，不持久化。
  * 代码库关系：server.ts 在创建 HTTP、Runtime 或 adapter 前调用本模块；开发 PostgreSQL
  * CLI 也复用相同 runtime schema，但容器生命周期不进入生产 Server。
  * 输入输出与副作用：除安全随机数外无 I/O；错误只包含稳定字段名，不包含 URL 或凭据。
  * 独立采集字段由 napcat-capture-config 校验；启用须明确账号和群，不改变入站/发送 allowlist。
  */
+import type { ConversationPermission } from "@kaguya/runtime";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
@@ -35,12 +37,14 @@ const defaultConfigRoot = fileURLToPath(
 
 export interface ServerBootstrapConfig {
   readonly nativeMemoryTools?: boolean;
+  readonly conversationPermissions?: readonly ConversationPermission[];
   readonly configRoot: string;
   readonly development: boolean;
 }
 
 export interface ServerConfig {
   readonly nativeMemoryTools?: boolean;
+  readonly conversationPermissions?: readonly ConversationPermission[];
   readonly host: string;
   readonly port: number;
   readonly gatewayToken: string;
@@ -83,7 +87,25 @@ export class ServerRuntimeConfigurationError extends Error {
 export function readServerBootstrapConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): ServerBootstrapConfig {
+  const grants = optionalText(environment.KAGUYA_CONVERSATION_ACCESS)
+    ?.split(",")
+    .map((v) => v.trim());
+  if (
+    grants &&
+    (!grants.includes("read") ||
+      grants.some((p) => !["read", "query", "discover", "watch"].includes(p)))
+  )
+    throw new ServerRuntimeConfigurationError(
+      "Invalid KAGUYA_CONVERSATION_ACCESS",
+    );
   return {
+    ...(grants
+      ? {
+          conversationPermissions: [
+            ...new Set(grants),
+          ] as ConversationPermission[],
+        }
+      : {}),
     configRoot:
       optionalText(environment.KAGUYA_CONFIG_ROOT) ?? defaultConfigRoot,
     development: environment.NODE_ENV === "development",
@@ -118,6 +140,9 @@ export function createServerConfig(
     databaseUrl: runtime.databaseUrl,
     configRoot: bootstrap.configRoot,
     development: bootstrap.development,
+    ...(bootstrap.conversationPermissions
+      ? { conversationPermissions: bootstrap.conversationPermissions }
+      : {}),
     ...(bootstrap.nativeMemoryTools ? { nativeMemoryTools: true } : {}),
     webDistPath: runtime.webDistPath,
     logLevel: runtime.logLevel,

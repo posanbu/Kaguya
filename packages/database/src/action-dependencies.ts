@@ -27,6 +27,7 @@ import {
   sourceProofOwners,
 } from "./native-memory-proof.js";
 import { loadActionProofContext } from "./action-proof-context.js";
+import { invalidConversationSources } from "./conversation-store.js";
 import type { SqlTransaction } from "./driver.js";
 
 export async function checkActionDependencies(
@@ -255,6 +256,8 @@ export async function checkActionDependencies(
       reject(id, "source-owner-unproved");
     for (const owner of sourceOwners.keys()) owners.add(owner);
   }
+  for (const { id } of await invalidConversationSources(tx, [...sources]))
+    reject(id, "conversation-source-unavailable");
   const effects = await readMemoryInvalidations(
     tx,
     undefined,
