@@ -89,7 +89,9 @@ export function ModelMetricsView({
       <header className="model-metrics-heading">
         <div>
           <h2 id="model-metrics-title">模型调用</h2>
-          <p>按请求时间统计 light 与 heavy Model Task。</p>
+          <p>
+            按请求时间统计单次调用。首条回复的等待时间还可能包含排队、主动停顿和消息投递。
+          </p>
         </div>
         <div className="model-metrics-window" aria-label="统计周期">
           {windows.map((option) => (
@@ -145,6 +147,11 @@ function TierCard({
   scales: { calls: number; latency: number; tokens: number };
 }) {
   const tier = metrics.tier;
+  const missingDurations =
+    metrics.outcomes.completed +
+    metrics.outcomes.failed +
+    metrics.outcomes.cancelled -
+    metrics.latencyMs.sampleCount;
   const series = data.series.map((bucket) => ({
     ...bucket,
     count: bucket[tier],
@@ -166,7 +173,7 @@ function TierCard({
         <Metric label="进行中" value={metrics.outcomes.pending} />
       </dl>
       <section className="model-distribution">
-        <h3>延迟</h3>
+        <h3>单次调用耗时</h3>
         <dl className="model-summary-row">
           <Metric
             label="平均"
@@ -174,11 +181,17 @@ function TierCard({
           />
           <Metric label="P50" value={formatDuration(metrics.latencyMs.p50)} />
           <Metric label="P95" value={formatDuration(metrics.latencyMs.p95)} />
+          <Metric label="耗时样本" value={metrics.latencyMs.sampleCount} />
         </dl>
         <Histogram
           buckets={metrics.latencyMs.buckets}
           maximum={scales.latency}
         />
+        {missingDurations > 0 && (
+          <p className="model-missing">
+            {missingDurations} 次已结束调用缺少耗时，未计入统计。
+          </p>
+        )}
       </section>
       <section className="model-distribution">
         <h3>Token</h3>

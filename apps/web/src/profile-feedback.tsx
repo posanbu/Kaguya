@@ -31,6 +31,33 @@ function fieldSection(field: Field): Section {
   if (field.endsWith("AllowlistText")) return "allowlist";
   return "models";
 }
+function validTimeoutSeconds(value: string): boolean {
+  return (
+    /^(?:\d+(?:\.\d{1,3})?|\.\d{1,3})$/u.test(value) &&
+    Number(value) >= 0.001 &&
+    Number(value) <= 300
+  );
+}
+function validReferenceMs(value: string): boolean {
+  const ms = Number(value);
+  return Number.isSafeInteger(ms) && ms >= 1 && ms <= 300_000;
+}
+
+/** 只解释当前草稿的时间设置。单位冲突不改变配置，也不影响保存。 */
+export function modelTimingHint(
+  fields: ProfileEditorFields,
+  tier: "light" | "heavy",
+): string {
+  const timeout = fields[`${tier}TimeoutSeconds`].trim() || "300";
+  const reference = fields[`${tier}RecommendedDurationMs`].trim();
+  if (validTimeoutSeconds(timeout) && validReferenceMs(reference)) {
+    const timeoutMs = Math.round(Number(timeout) * 1000);
+    if (timeoutMs <= Number(reference))
+      return `超时为 ${timeoutMs} 毫秒，不高于耗时参考值。请核对单位，避免过早中止调用。`;
+  }
+  return "超时会中止调用。耗时参考只用于标记超出预期的调用，调小不会加快回复。";
+}
+
 export function validateProfileFields(
   fields: ProfileEditorFields,
 ): ProfileProblem[] {
@@ -51,23 +78,13 @@ export function validateProfileFields(
   for (const tier of ["light", "heavy"] as const) {
     if (!fields[`${tier}Model`].trim()) add(`${tier}Model`, "请输入模型 ID。");
     const timeout = fields[`${tier}TimeoutSeconds`].trim();
-    if (
-      timeout &&
-      (!/^(?:\d+(?:\.\d{1,3})?|\.\d{1,3})$/u.test(timeout) ||
-        Number(timeout) < 0.001 ||
-        Number(timeout) > 300)
-    )
+    if (timeout && !validTimeoutSeconds(timeout))
       add(`${tier}TimeoutSeconds`, "超时需在 0.001–300 秒之间，最多三位小数。");
     const duration = fields[`${tier}RecommendedDurationMs`].trim();
-    if (
-      duration &&
-      (!Number.isSafeInteger(Number(duration)) ||
-        Number(duration) < 1 ||
-        Number(duration) > 300000)
-    )
+    if (duration && !validReferenceMs(duration))
       add(
         `${tier}RecommendedDurationMs`,
-        "推荐响应时间需为 1–300000 的整数毫秒。",
+        "单次耗时参考需为 1–300000 的整数毫秒。",
       );
   }
   return issues;

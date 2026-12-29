@@ -283,6 +283,8 @@ button:disabled {
 }
 
 .model-tier-fields {
+  container: model-tier / inline-size;
+  min-width: 0;
   margin-top: 10px;
   padding: 12px;
   border: 1px solid var(--kaguya-line);
@@ -302,6 +304,30 @@ button:disabled {
 
 .model-tier-compact-grid .field {
   min-width: 0;
+  align-content: start;
+}
+
+@container model-tier (max-width: 460px) {
+  .model-tier-compact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .model-tier-compact-grid > .field:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container model-tier (max-width: 310px) {
+  .model-tier-compact-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.model-timing-hint {
+  margin: 9px 0 0;
+  color: var(--kaguya-muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .model-discovery-actions {
@@ -960,10 +986,6 @@ button:disabled {
 }
 
 @media (max-width: 520px) {
-  .model-tier-compact-grid {
-    grid-template-columns: 1fr;
-  }
-
   .topbar {
     min-height: 64px;
     padding: 10px 16px;

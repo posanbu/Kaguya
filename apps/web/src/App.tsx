@@ -18,6 +18,7 @@ import {
   ProfileField,
   ProfileProblemSummary,
   ProfileSectionIssues,
+  modelTimingHint,
   validateProfileFields,
   mapProfileProblem,
   type ProfileProblem,
@@ -1117,6 +1118,7 @@ function ModelTierEditor({
   const light = tier === "light";
   const label = light ? "轻量模型" : "重量模型";
   const thinkingEnabled = fields[`${tier}ThinkingEnabled`];
+  const timingHintId = `model-timing-hint-${tier}`;
   return (
     <fieldset className="identity-fields model-tier-fields">
       <legend>{label}</legend>
@@ -1149,7 +1151,7 @@ function ModelTierEditor({
             />
           </ProfileField>
           <small>
-            仅用于群聊来消息时的接话判断。沿用轻量模型的服务商和生成设置。
+            只影响群聊接话判断，沿用轻量模型的服务商和生成设置。私聊和回复正文保持原配置。
           </small>
         </label>
       ) : null}
@@ -1196,6 +1198,7 @@ function ModelTierEditor({
           <ProfileField name={`${tier}TimeoutSeconds`}>
             <input
               type="number"
+              aria-describedby={timingHintId}
               min="0.001"
               max="300"
               step="0.001"
@@ -1208,10 +1211,11 @@ function ModelTierEditor({
           </ProfileField>
         </label>
         <label className="field">
-          <span>推荐响应时间（毫秒）</span>
+          <span>单次耗时参考（毫秒）</span>
           <ProfileField name={`${tier}RecommendedDurationMs`}>
             <input
               type="number"
+              aria-describedby={timingHintId}
               min="1"
               max="300000"
               step="1"
@@ -1221,11 +1225,14 @@ function ModelTierEditor({
                   [`${tier}RecommendedDurationMs`]: event.target.value,
                 })
               }
-              placeholder="例如 2000，仅供调度与观测参考"
+              placeholder={light ? "例如 2000" : "例如 5000"}
             />
           </ProfileField>
         </label>
       </div>
+      <p className="model-timing-hint" id={timingHintId} role="status">
+        {modelTimingHint(fields, tier)}
+      </p>
     </fieldset>
   );
 }

@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   validateProfileFields,
   mapProfileProblem,
+  modelTimingHint,
 } from "./profile-feedback.js";
 import { profileToEditorFields } from "./profile-editor.js";
 import type { UserConfigProfile } from "./api.js";
@@ -42,6 +43,44 @@ const profile: UserConfigProfile = {
     ],
   },
 };
+describe("单次模型耗时提示", () => {
+  it("按各自单位比较超时和参考值，提醒核对设置但允许保存", () => {
+    const fields = {
+      ...profileToEditorFields(profile),
+      lightTimeoutSeconds: "1.25",
+      lightRecommendedDurationMs: "2000",
+      heavyTimeoutSeconds: "5.001",
+      heavyRecommendedDurationMs: "5000",
+    };
+    expect(modelTimingHint(fields, "light")).toContain("1250 毫秒");
+    expect(modelTimingHint(fields, "heavy")).toContain("调小不会加快回复");
+    expect(validateProfileFields(fields)).toEqual([]);
+    expect(
+      modelTimingHint({ ...fields, lightTimeoutSeconds: "2" }, "light"),
+    ).toContain("核对单位");
+  });
+  it("无参考值或输入不合法时不推断冲突，保留原有字段错误", () => {
+    const fields = profileToEditorFields(profile);
+    for (const value of ["", "1.4", "300001"]) {
+      const edited = {
+        ...fields,
+        heavyTimeoutSeconds: "0.001",
+        heavyRecommendedDurationMs: value,
+      };
+      expect(modelTimingHint(edited, "heavy")).not.toContain("核对单位");
+      if (value)
+        expect(validateProfileFields(edited)[0]?.message).toContain(
+          "单次耗时参考",
+        );
+    }
+    expect(
+      modelTimingHint({ ...fields, heavyTimeoutSeconds: "0.0005" }, "heavy"),
+    ).not.toContain("核对单位");
+    expect(
+      modelTimingHint({ ...fields, heavyTimeoutSeconds: "" }, "heavy"),
+    ).toContain("调小不会加快回复");
+  });
+});
 describe("配置错误定位", () => {
   it("合法表单无错误，数值边界可定位", () => {
     const fields = profileToEditorFields(profile);
