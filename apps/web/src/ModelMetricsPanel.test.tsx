@@ -21,6 +21,9 @@ describe("model metrics dashboard", () => {
     expect(html).toContain("light");
     expect(html).toContain("heavy");
     expect(html).toContain("平均输入");
+    expect(html).toContain("单次调用耗时");
+    expect(html).toContain("首条回复");
+    expect(html).toContain("耗时样本");
     expect(html).toContain("P50 / P95");
     expect(html).toContain("2 次已结束调用没有可用");
     expect(html).toContain("暂不可用");
@@ -28,6 +31,41 @@ describe("model metrics dashboard", () => {
     expect(html.match(/model-call-chart/g)).toHaveLength(2);
   });
 
+  it("只统计有耗时的已结束调用，保留缺失和进行中数量", () => {
+    const data = fixture();
+    data.tiers.light.outcomes = {
+      completed: 4,
+      failed: 2,
+      cancelled: 1,
+      pending: 1,
+    };
+    data.tiers.heavy.outcomes = {
+      completed: 2,
+      failed: 1,
+      cancelled: 0,
+      pending: 0,
+    };
+    data.tiers.heavy.latencyMs = {
+      sampleCount: 0,
+      average: null,
+      p50: null,
+      p95: null,
+      buckets: [],
+    };
+    const html = renderToStaticMarkup(
+      <ModelMetricsView
+        window="7d"
+        state={{ loading: false, data }}
+        onWindowChange={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(html).toContain("5 次已结束调用缺少耗时");
+    expect(html).toContain("3 次已结束调用缺少耗时");
+    expect(html).toMatch(/耗时样本<\/dt><dd>2<\/dd>/u);
+    expect(html).toMatch(/耗时样本<\/dt><dd>0<\/dd>/u);
+    expect(html).toContain("进行中</dt><dd>1</dd>");
+  });
   it.each([
     [{ loading: true }, "正在读取模型调用指标"],
     [{ loading: false, error: "指标读取失败" }, "指标读取失败"],

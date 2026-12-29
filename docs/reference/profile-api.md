@@ -138,10 +138,10 @@ adapter 转换为对应协议字段；例如 OpenAI-compatible adapter 会映射
 `reasoning_effort`。Anthropic 的 `providerOptions.anthropic.thinking` 属于 Provider
 专属配置，并不是跨 Provider 的统一参数。生成请求始终由 Vercel AI SDK 发出。
 
-`recommendedDurationMs` 是软延迟预算，只用于调度和观测参考，不会创建硬超时或
-中断仍在生成的回复。建议 light 使用约 `2000ms`；heavy 通常使用
-`3000..10000ms`（WebUI 新配置默认显示 `5000ms`）。真正需要硬超时时应由调用方的
-取消信号或独立超时策略控制。
+`recommendedDurationMs` 是可选的单次耗时参考，范围为 `1–300000` 毫秒。WebUI
+初始显示 Light `2000`、Heavy `5000`。LLM 客户端在成功返回时比较
+`durationMs > recommendedDurationMs`。该值不调整调度优先级、回复节奏或硬超时。
+硬超时由 `generation.timeoutMs` 单独设置，WebUI 表单以秒为单位。
 
 ## 获取 Provider 模型列表
 
