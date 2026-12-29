@@ -149,6 +149,19 @@ export class PostgresObservationStore implements ObservationAccess {
   ): Promise<ObservationSnapshot | undefined> {
     const input = observationFreezeSchema.parse(raw);
     if (
+      input.manifest?.proofKind === "ingress" ||
+      (input.capture &&
+        (input.manifest ||
+          input.contextInformationIds.length ||
+          input.kinds.length !== 1 ||
+          input.kinds[0] !== "core.message.inbound.text" ||
+          input.resultKind !== "agent.action.decision.v1" ||
+          !["web", "qq"].includes(input.address.platform) ||
+          (input.address.platform === "web") !==
+            (input.address.destination.kind === "web")))
+    )
+      throw new ObservationConflictError();
+    if (
       input.consumerId === "memory.native" &&
       input.manifest?.proofKind !== "memory-native"
     )
@@ -181,7 +194,15 @@ export class PostgresObservationStore implements ObservationAccess {
             : ` WHERE o.stream_id=$1 AND o.status <> 'completed' AND o.replacement_observation_id IS NULL ORDER BY o.after_position LIMIT 1`),
         input.operationKey ? [streamId, input.operationKey] : [streamId],
       );
-      if (open.rows[0]) return snapshot(open.rows[0]);
+      if (open.rows[0]) {
+        const current = snapshot(open.rows[0]);
+        if (
+          (input.capture === "ingress") !==
+          (current.manifest?.proofKind === "ingress")
+        )
+          throw new ObservationConflictError();
+        return current;
+      }
       const progress = await tx.query<{
         allocated_through: string;
         discovered_through: string;
@@ -208,8 +229,10 @@ export class PostgresObservationStore implements ObservationAccess {
       const sources = await tx.query<{
         information_id: string;
         position: string;
+        source: string;
+        self_id: string | null;
       }>(
-        `SELECT l.information_id,l.position::text FROM information_lifecycle l JOIN information_atoms a USING(information_id)
+        `SELECT l.information_id,l.position::text,a.source,a.payload->'source'->>'selfId' AS self_id FROM information_lifecycle l JOIN information_atoms a USING(information_id)
          WHERE l.scope_key=$1 AND l.kind=ANY($2::text[]) AND l.position>$3::bigint
            AND ($4::bigint IS NULL OR l.position<=$4::bigint) AND a.payload->'source' @> $5::jsonb
            AND a.payload->'source'->'destination'=$7::jsonb
@@ -265,6 +288,30 @@ export class PostgresObservationStore implements ObservationAccess {
         )
           throw new ObservationConflictError();
       }
+      let manifest = input.manifest;
+      if (input.capture) {
+        const last = page.at(-1)!;
+        if (
+          page.some(
+            (row) =>
+              row.source !== "runtime:ingress" || row.self_id !== last.self_id,
+          ) ||
+          (input.address.platform === "qq" && !last.self_id?.trim())
+        )
+          throw new ObservationConflictError();
+        manifest = observationManifestSchema.parse({
+          version: 1,
+          proofKind: "ingress",
+          runInformationId: last.information_id,
+          frozenInformationId: last.information_id,
+          sourceInformationIds: page.map((row) => row.information_id),
+          knowledgeCutoff: {
+            informationId: last.information_id,
+            memoryRevisions: [],
+          },
+          content: {},
+        });
+      }
       const id = randomUUID();
       await tx.query(
         `INSERT INTO information_observations(observation_id,stream_id,after_position,through_position,source_ids,context_ids,has_more,operation_key,manifest,received_through,complete)
@@ -278,7 +325,7 @@ export class PostgresObservationStore implements ObservationAccess {
           JSON.stringify([...new Set(input.contextInformationIds)]),
           sources.rows.length > page.length,
           input.operationKey ?? null,
-          input.manifest ? JSON.stringify(input.manifest) : null,
+          manifest ? JSON.stringify(manifest) : null,
           upper,
           complete,
         ],
@@ -296,6 +343,7 @@ export class PostgresObservationStore implements ObservationAccess {
     contract: ObservationSnapshot["contract"],
     manifest: ObservationManifest,
   ): Promise<Set<string>> {
+    if (manifest.proofKind === "ingress") throw new ObservationConflictError();
     if (manifest.proofKind === "memory-native")
       return this.validateMemoryManifest(tx, contract, manifest);
     if (manifest.proofKind === "continuity") {

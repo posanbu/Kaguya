@@ -46,6 +46,7 @@ export const POSTGRES_TEST_FILES = [
   "packages/modules/src/first-party/memory-native/experience-operations.test.ts",
   "packages/runtime/src/native-tool-loop.test.ts",
   "packages/runtime/src/observation-runtime.test.ts",
+  "packages/runtime/src/observed-message.test.ts",
   "packages/modules/src/first-party/lifecycle/index.test.ts",
   "packages/database/src/postgres-information-ledger.test.ts",
   "packages/database/src/postgres-index.test.ts",

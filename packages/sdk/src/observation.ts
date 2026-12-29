@@ -18,7 +18,7 @@ import { defineModuleCapability } from "./modules.js";
 export const observationManifestSchema = z
   .object({
     version: z.literal(1),
-    proofKind: z.enum(["memory-native", "continuity"]).optional(),
+    proofKind: z.enum(["memory-native", "continuity", "ingress"]).optional(),
     runInformationId: informationIdSchema,
     frozenInformationId: informationIdSchema,
     sourceInformationIds: z.array(informationIdSchema),
@@ -85,6 +85,8 @@ export interface ObservationSnapshot {
 export const observationFreezeSchema = observationInputSchema
   .extend({
     operationKey: z.string().min(1).max(1000).optional(),
+    /** 仅从已落账的消息页派生来源证明，不接受调用方自行声明的入站清单。 */
+    capture: z.literal("ingress").optional(),
     manifest: observationManifestSchema.optional(),
     limit: z.number().int().min(1).max(1000).default(64),
     throughInformationId: informationIdSchema.optional(),

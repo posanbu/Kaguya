@@ -20,6 +20,7 @@ import {
 } from "@kaguya/sdk";
 import {
   frozenLifecycleSelector,
+  lifecycleForAudience,
   lifecycleStateInformationKind,
 } from "../lifecycle/activity.js";
 import {
@@ -29,6 +30,7 @@ import {
 import { situationFrozenInformationKind } from "../situation-runtime.js";
 import {
   situationHistorySelector,
+  historyAudience,
   recallEvidence,
   deliveryForResult,
   deliveryReceipt,
@@ -973,6 +975,7 @@ function createRoutingModule(
                   turnInformationId: turn.informationId,
                   asOf: payload.backlog.evaluatedAt,
                   scope: payload.source,
+                  audience: "current",
                   unreadInformationIds: payload.inputs.map(
                     (i: { informationId: string }) => i.informationId,
                   ),
@@ -1005,7 +1008,7 @@ function createRoutingModule(
                           : []),
                         ...(activity
                           ? [
-                              `当前生命周期（内部规则状态，不是消息正文）：${JSON.stringify(activity.payload)}`,
+                              `当前生命周期（内部规则状态，不是消息正文）：${JSON.stringify(lifecycleForAudience(activity.payload, payload.scopeKey))}`,
                             ]
                           : []),
                       ].join("\n\n"),
@@ -1303,6 +1306,7 @@ function createRoutingModule(
                   candidateInformationId: payload.candidateInformationId,
                   turnInformationId: turn.informationId,
                   rawInformationId: raw.informationId,
+                  scopeKey: historyAudience(source),
                   continuity: continuity.map((item) =>
                     jsonObjectSchema.parse(item),
                   ),

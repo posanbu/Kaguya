@@ -35,6 +35,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createHttpApplication } from "./app.js";
+import { createInspectionService } from "./inspection.js";
 import type { ServerConfig } from "./config.js";
 import { createWebChatHistory } from "./web-chat.js";
 import { createWebMessageGateway } from "./web-gateway.js";
@@ -96,6 +97,7 @@ async function fixture(
     qq?: boolean;
     expressions?: boolean;
     pacingMs?: number;
+    nativeSubmit?: boolean;
     diagnostics?: () => Record<string, unknown>;
   } = {},
 ) {
@@ -243,6 +245,26 @@ async function fixture(
           ),
         },
       ),
+      ...(options.nativeSubmit
+        ? {
+            messageAuthority: {
+              version: "approved-v1",
+              allows: (input) =>
+                input.consumerId === "agent.situation" &&
+                input.operationId === "reply",
+            },
+            nativeTools: {
+              registrations: [],
+              tasks: [
+                {
+                  taskId: "agent.heavy.respond",
+                  definitionId: "agent.heavy",
+                  toolIds: ["message.submit"],
+                },
+              ],
+            },
+          }
+        : {}),
     });
     if (options.registerTransport !== false) {
       runtime.registerTransport({
@@ -1063,6 +1085,103 @@ describe("Web private chat through the production information DAG", () => {
     },
     GATED_CONTINUATION_TIMEOUT,
   );
+  it(
+    "delivers a real native message.submit through the same exclusive operation as the automatic response",
+    async () => {
+      const f = await fixture({
+        nativeSubmit: true,
+        respond: (_prompt, index) =>
+          index === 1
+            ? {
+                nativeToolCalls: [
+                  {
+                    id: "send-once",
+                    type: "function",
+                    function: {
+                      name: nativeToolWireName("message.submit", "1"),
+                      arguments: JSON.stringify({ text: "early-message" }),
+                    },
+                  },
+                ],
+              }
+            : { action: "message", text: "competing-automatic-message" },
+      });
+      const conversation = randomUUID();
+      await f.exchange(conversation, "send once", "native-message", [
+        "send once",
+        "early-message",
+      ]);
+      const calls = f.providerRequests.filter(
+        (r) => r.model === "web-test-heavy",
+      );
+      expect(calls).toHaveLength(2);
+      expect(calls[0].tools.map((t: any) => t.function.name)).toEqual([
+        nativeToolWireName("message.submit", "1"),
+      ]);
+      const output = calls[1].messages.find(
+        (m: any) => m.role === "tool" && m.tool_call_id === "send-once",
+      );
+      expect(output.content).toContain("submitted");
+      expect(output.content).not.toMatch(
+        /early-message|grantId|selfId|userId|adapterId/,
+      );
+      expect(output.content).not.toContain(conversation);
+      const inspector = createInspectionService({
+        database: f.database,
+        ledger: f.database.information,
+        modules: () => f.runtime().inspectModules(),
+        secrets: {},
+      });
+      const {
+        rows: [run],
+      } = await f.database.sql.query<{ id: string; scope: string }>(
+        "SELECT run_id AS id,spec->>'scope' AS scope FROM information_native_tool_runs WHERE calls_count>0 LIMIT 1",
+      );
+      const trace = await inspector.domains.run(run!.id, { scope: run!.scope });
+      expect(trace.calls.some((c) => c.toolId === "message.submit")).toBe(true);
+      expect(JSON.stringify(trace)).not.toContain("early-message");
+      const traceAtoms = await f.database.information.find({
+        kinds: [
+          "core.model.task.completed",
+          "core.model.task.requested",
+          "core.action.intent.v1",
+          "core.action.result.v1",
+          "agent.heavy.tool.result.v1",
+        ],
+        limit: 30,
+      });
+      for (const item of traceAtoms)
+        expect(
+          JSON.stringify(await inspector.detail(item.informationId)),
+          item.kind,
+        ).not.toContain("early-message");
+      const deliveries = await f.database.information.find({
+        kinds: ["core.delivery.delivered", "core.delivery.failed"],
+        limit: 10,
+      });
+      expect(
+        deliveries.filter((a) => a.kind === "core.delivery.delivered"),
+      ).toHaveLength(1);
+      expect(
+        deliveries.filter((a) => a.kind === "core.delivery.failed"),
+      ).toHaveLength(1);
+      const grants = await f.database.sql.query<{
+        proof: Record<string, unknown>;
+      }>("SELECT proof FROM information_message_grants");
+      expect(grants.rows[0]?.proof).toMatchObject({
+        evidenceId: expect.any(String),
+        operationId: "reply",
+        target: { destination: { conversationId: conversation } },
+      });
+      await f.restart();
+      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual([
+        "send once",
+        "early-message",
+      ]);
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+
   it("returns replies over HTTP, isolates conversations and restores durable history after restart", async () => {
     const f = await fixture();
     const conversationA = randomUUID();
@@ -1105,7 +1224,10 @@ describe("Web private chat through the production information DAG", () => {
     expect(f.composerPrompts).toHaveLength(3);
     expect(f.composerPrompts[2]).toContain("蓝色月亮");
     expect(f.composerPrompts[2]).toContain("Web reply 1");
-    expect(f.composerPrompts[2]).toContain("绿色森林");
+    // 既检查可见历史，也检查真正发给模型的完整请求，包括全局块和原生续接消息。
+    expect(f.composerPrompts[1]).not.toMatch(/蓝色月亮|Web reply 1/);
+    expect(f.composerPrompts[2]).not.toMatch(/绿色森林|Web reply 2/);
+    expect(f.composerPrompts[2]).not.toContain(conversationB);
     const composedText = (
       JSON.parse(f.composerPrompts[2]!) as { content: string }[]
     )

@@ -39,7 +39,10 @@ import {
   type ModuleInspectionSurfaceV1,
 } from "@kaguya/schema";
 import { readOwnField } from "./inspection-domain-common.js";
-import { createInspectionRedactor } from "./inspection-redaction.js";
+import {
+  createInspectionRedactor,
+  inspectionPayload,
+} from "./inspection-redaction.js";
 import {
   findPeopleByAccount,
   readPersonBasics,
@@ -82,7 +85,7 @@ const summary = (
   modules: readonly InspectionModule[],
   redact: (value: unknown) => JsonValue,
 ) => {
-  const safePayload = redact(a.payload);
+  const safePayload = redact(inspectionPayload(a));
   const kind = modules
     .flatMap((m) => [...m.produces, ...m.consumes])
     .find((k) => k.kind === a.kind);
@@ -561,7 +564,7 @@ export function createInspectionService(source: InspectionSource) {
           version: 1,
           atom: {
             ...summary(atom, catalog, redact),
-            payload: atom.payload,
+            payload: inspectionPayload(atom),
             references: atom.references.slice(0, 100).map((r) => ({
               relation: r.relation,
               informationId: r.informationId,

@@ -53,4 +53,8 @@ export {
   type GuiTaskHost,
 } from "./gui-tasks.js";
 
+export type {
+  MessageAuthority,
+  MessagePermission,
+} from "./observed-message.js";
 export { planNativeToolResults } from "./native-tool-results.js";

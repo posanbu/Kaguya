@@ -4,7 +4,7 @@
  * 通过稳定操作身份与唯一事实保证可追溯性，不假定外部系统具备 exactly-once；中断后未确认的执行记录为 unknown 等待核对。
  */
 import { memoryScope } from "@kaguya/memory";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   actionDecisionSchema,
   observationManifestSchema,
@@ -21,37 +21,19 @@ import { type InformationClaim } from "@kaguya/engine";
 import { assertClaimInTransaction } from "./reliable-repository.js";
 import { loadActionProofContext } from "./action-proof-context.js";
 import { checkActionDependencies } from "./action-dependencies.js";
+import {
+  observedMessageRequest,
+  observedMessageSource,
+  prepareMessageOperations,
+  sealMessageOperation,
+} from "./message-operations.js";
 import { continuityDeliveryProof } from "./continuity-delivery-proof.js";
 import { appendRegisteredFact } from "./information-repository.js";
 import type { SqlDatabase, SqlTransaction } from "./driver.js";
 
-export function withActionLock<T>(
-  db: SqlDatabase,
-  run: (tx: SqlTransaction) => Promise<T>,
-) {
-  return db.transaction(async (tx) => {
-    await tx.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-    await tx.query("SELECT pg_advisory_xact_lock(7149321)");
-    return run(tx);
-  });
-}
+import { actionDigest, withActionLock } from "./action-transaction.js";
+export { actionDigest, withActionLock } from "./action-transaction.js";
 
-export function actionDigest(value: unknown): string {
-  const canonical = (v: any): any =>
-    Array.isArray(v)
-      ? v.map(canonical)
-      : v && typeof v === "object"
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, canonical(v[k])]),
-          )
-        : v;
-  return createHash("sha256")
-    .update("kaguya-action-canonical-json-v1\n")
-    .update(JSON.stringify(canonical(value)))
-    .digest("hex");
-}
 export function actionBasisDigest(
   i: Pick<
     ActionIntent,
@@ -120,6 +102,7 @@ const select =
 export async function prepareActionSchema(db: SqlDatabase) {
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(249)");
+    await prepareMessageOperations(tx);
     await tx.exec(`CREATE TABLE IF NOT EXISTS information_action_authorizations (
       id text PRIMARY KEY, input jsonb NOT NULL, revoked_id text REFERENCES information_atoms(information_id));
       CREATE TABLE IF NOT EXISTS information_action_runs (run_id text PRIMARY KEY REFERENCES information_atoms(information_id),scope text NOT NULL,invalidated_id text REFERENCES information_atoms(information_id));
@@ -349,8 +332,8 @@ export class PostgresActionStore {
     const scope = memoryScope(o.contract.address);
     if (scope !== i.scope) throw new Error("action-scope-denied");
     const decision = (
-      await tx.query<{ kind: string; payload: any }>(
-        `SELECT a.kind,a.payload FROM information_atoms a WHERE a.information_id=$1 AND EXISTS(
+      await tx.query<{ kind: string; payload: any; source: string }>(
+        `SELECT a.kind,a.payload,a.source FROM information_atoms a WHERE a.information_id=$1 AND EXISTS(
        SELECT 1 FROM information_references WHERE information_id=a.information_id AND target_information_id=ANY($2::text[]))`,
         [
           i.decisionInformationId,
@@ -365,6 +348,25 @@ export class PostgresActionStore {
       )
     )
       throw new Error("action-decision-unproved");
+    if (o.manifest.proofKind === "ingress") {
+      const grant = i.operationId.startsWith("delivery:")
+        ? await observedMessageRequest(
+            tx,
+            i.operationId.slice("delivery:".length),
+          )
+        : undefined;
+      if (
+        !grant ||
+        grant.proof.observationId !== i.dependencies.observationId ||
+        grant.proof.decisionInformationId !== i.decisionInformationId ||
+        i.providerId !== "runtime.message" ||
+        i.executor !== "runtime:delivery" ||
+        i.domain !== "message" ||
+        decision.source !== observedMessageSource ||
+        decision.kind !== "agent.action.decision.v1"
+      )
+        throw new Error("action-message-grant-required");
+    }
     if (decision.kind === "agent.light.decision.completed") {
       if (
         i.domain !== "message" ||
@@ -510,6 +512,21 @@ export class PostgresActionStore {
     ).rows[0];
     return atom?.payload.outcome;
   }
+  /** 旧回合只保存运行编号。更正后仍绑定原始依据，由依赖检查拒绝迟到的旧请求。 */
+  async situationForTurn(claimId: string) {
+    return (
+      await this.db.query<{
+        observation_id: string;
+        manifest: any;
+        scene_id: string;
+        contract: any;
+      }>(
+        `SELECT o.observation_id,o.manifest,p.scene_id,p.contract FROM information_observations o JOIN information_observation_progress p USING(stream_id)
+       WHERE o.manifest->>'runInformationId'=$1 AND p.consumer_id='agent.situation' ORDER BY (o.replacement_observation_id IS NULL),o.through_position,o.recorded_at,o.observation_id LIMIT 1`,
+        [claimId],
+      )
+    ).rows[0];
+  }
   /** 仅供 Runtime 已完成目标授权后的消息桥接。参数从持久 request 重读，调用方不能传正文。 */
   async prepareDelivery(
     requestId: string,
@@ -526,8 +543,9 @@ export class PostgresActionStore {
         payload: any;
         occurred_at: string;
         queued_at: string | null;
+        source: string;
       }>(
-        `SELECT a.payload,a.occurred_at,d.created_at::text queued_at FROM information_atoms a
+        `SELECT a.payload,a.source,a.occurred_at,d.created_at::text queued_at FROM information_atoms a
         LEFT JOIN information_deliveries d ON d.information_id=a.information_id AND d.subscription_id='kaguya.runtime.delivery'
         WHERE a.information_id=$1 AND a.kind='core.delivery.requested'`,
         [requestId],
@@ -542,20 +560,30 @@ export class PostgresActionStore {
       )
     ).rows[0];
     if (!context) throw new Error("delivery-context-missing");
-    const continuity = await continuityDeliveryProof(this.db, requestId);
-    const o = continuity
-      ? (
-          await this.db.query<{
-            observation_id: string;
-            manifest: any;
-            scene_id: string;
-            contract: any;
-          }>(
-            `SELECT o.observation_id,o.manifest,p.scene_id,p.contract FROM information_observations o JOIN information_observation_progress p USING(stream_id) WHERE o.observation_id=$1 AND p.consumer_id='agent.continuity'`,
-            [continuity.input.dependencies.observationId],
-          )
-        ).rows[0]
-      : p.turn
+    const observed = request.source === observedMessageSource;
+    const grant = observed
+      ? (await observedMessageRequest(this.db, requestId))?.proof
+      : undefined;
+    if (
+      observed &&
+      (!grant ||
+        grant.contextId !== context.target_information_id ||
+        p.turn ||
+        p.speech ||
+        grant.contentDigest !== actionDigest(p.message) ||
+        actionDigest(grant.target) !==
+          actionDigest({
+            adapterId: p.adapterId,
+            platform: p.platform,
+            destination: p.destination,
+          }))
+    )
+      throw new Error("delivery-grant-mismatch");
+    const continuity = observed
+      ? undefined
+      : await continuityDeliveryProof(this.db, requestId);
+    const o =
+      grant || continuity
         ? (
             await this.db.query<{
               observation_id: string;
@@ -563,12 +591,18 @@ export class PostgresActionStore {
               scene_id: string;
               contract: any;
             }>(
-              `SELECT o.observation_id,o.manifest,p.scene_id,p.contract FROM information_observations o JOIN information_observation_progress p USING(stream_id)
-       WHERE o.manifest->>'runInformationId'=$1 AND p.consumer_id='agent.situation' ORDER BY (o.replacement_observation_id IS NULL),o.through_position LIMIT 1`,
-              [p.turn.claimInformationId],
+              `SELECT o.observation_id,o.manifest,p.scene_id,p.contract FROM information_observations o JOIN information_observation_progress p USING(stream_id) WHERE o.observation_id=$1 AND ($2::boolean OR p.consumer_id='agent.continuity')`,
+              [
+                grant?.observationId ??
+                  continuity!.input.dependencies.observationId,
+                observed,
+              ],
             )
           ).rows[0]
-        : undefined;
+        : p.turn
+          ? await this.situationForTurn(p.turn.claimInformationId)
+          : undefined;
+    if (observed && !o) throw new Error("delivery-observation-missing");
     const source = o?.contract.address ?? {
       platform: p.platform,
       adapterId: p.adapterId,
@@ -576,6 +610,7 @@ export class PostgresActionStore {
     };
     const scope = memoryScope(source);
     const decision =
+      grant?.decisionInformationId ??
       continuity?.input.decisionInformationId ??
       (o
         ? (
@@ -595,6 +630,7 @@ export class PostgresActionStore {
     ).rows[0];
     const deadline =
       prior?.input.expiresAt ??
+      grant?.expiresAt ??
       new Date(
         Date.parse(request.queued_at ?? request.occurred_at) + 300000,
       ).toISOString();
@@ -627,7 +663,7 @@ export class PostgresActionStore {
     if (o)
       basis.dependencies = await this.dependenciesFor(
         o.observation_id,
-        requestId,
+        grant?.evidenceId ?? requestId,
       );
     const intent: ActionIntent = {
       operationId: `delivery:${requestId}`,
@@ -856,7 +892,8 @@ export class PostgresActionStore {
           (await checkActionDependencies(tx, r.input.dependencies)).valid) &&
         (await this.authorized(tx, r.input)) &&
         (await this.row(tx, claim.intentId, scope)).live &&
-        Date.parse(r.input.deadline) > Date.now()
+        Date.parse(r.input.deadline) > Date.now() &&
+        (r.legacy_delivery || (await sealMessageOperation(tx, r.input)))
       );
     });
   }

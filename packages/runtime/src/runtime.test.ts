@@ -1226,7 +1226,7 @@ describe("KaguyaRuntime", () => {
   );
 
   it(
-    "shares one model task while each composer delivers to the intent target",
+    "keeps both composer drafts but grants only one delivery for a shared model result and target",
     async () => {
       const { runtime, database } = await createRuntime({
         activations: [
@@ -1272,11 +1272,15 @@ describe("KaguyaRuntime", () => {
       ).toEqual(["agent.heavy.respond", "agent.light.decide"]);
       expect(count("core.message.assistant.text")).toBe(2);
       expect(count("core.delivery.requested")).toBe(2);
-      expect(sendMessage).toHaveBeenCalledTimes(2);
-      expect(sendMessage.mock.calls.map(([target]) => target)).toEqual([
-        { kind: "web" },
-        { kind: "web" },
-      ]);
+      expect(
+        graph
+          .filter((a) => a.kind === "core.delivery.requested")
+          .map((a) => a.payload.destination),
+      ).toEqual([{ kind: "web" }, { kind: "web" }]);
+      expect(count("core.delivery.delivered")).toBe(1);
+      expect(count("core.delivery.failed")).toBe(1);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0]?.[0]).toEqual({ kind: "web" });
       expect(
         graph
           .filter((atom) => atom.kind === "core.message.assistant.text")

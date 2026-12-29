@@ -399,8 +399,12 @@ export class InformationRepository implements InformationLedger {
       const predicates: string[] = [];
 
       if (query.kinds !== undefined) {
+        // 单一类型和会话固定索引前两列，按 position 直接定位最晚的历史断点。
+        // ANY(单元素数组) 仍可能让 PostgreSQL 从全局 position 索引扫过全部无关会话。
         predicates.push(
-          `${projected ? "o" : "a"}.kind = ANY(${bind([...query.kinds])}::text[])`,
+          projected && query.scopeKey !== undefined && query.kinds.length === 1
+            ? `o.kind = ${bind(query.kinds[0])}`
+            : `${projected ? "o" : "a"}.kind = ANY(${bind([...query.kinds])}::text[])`,
         );
       }
       if (query.informationIds !== undefined)

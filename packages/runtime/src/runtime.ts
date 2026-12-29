@@ -136,6 +136,9 @@ import {
 } from "./media-input.js";
 import { sceneIdentity, platformDestinationSchema } from "@kaguya/schema";
 import { GuiTaskService } from "./gui-tasks.js";
+import { ObservedMessages, type MessageAuthority } from "./observed-message.js";
+import { nativeMessageTool } from "./native-message-tool.js";
+import { observedMessageSource } from "@kaguya/database";
 const hostNativeLoops = new WeakMap<ModelTaskClient, NativeToolLoop>();
 
 export interface RuntimeModelTaskApproval {
@@ -195,6 +198,8 @@ type KaguyaRuntimeBaseOptions = {
   >;
   /** 由 composition 注入已选择 default/local 的授权消息渲染器。 */
   readonly authorizedMessagePromptRenderer?: AuthorizedMessagePromptRenderer;
+  /** 宿主脚本的精确消息授权。未注入时不开放发言入口。 */
+  readonly messageAuthority?: MessageAuthority;
   /** 当前生效的出站策略；未注入时非 Web 默认拒绝。 */
   readonly outboundAllowlist?: GatewayAllowlist;
   readonly targetDirectory?: TargetDirectory;
@@ -373,6 +378,10 @@ export class KaguyaRuntime implements InformationIngress {
   #hostCapabilities: readonly ModuleCapabilityImplementation[] = [];
   #memoryOptions: RuntimeMemoryOptions = { enabled: false };
   #nativeAccess: NativeMemoryAccess | undefined;
+  #messageActions: ObservedMessages | undefined;
+  get messageActions() {
+    return this.#state === "started" ? this.#messageActions?.api : undefined;
+  }
   #guiTasks: GuiTaskService | undefined;
   get guiTasks(): GuiTaskService | undefined {
     return this.#state === "started" ? this.#guiTasks : undefined;
@@ -685,7 +694,20 @@ export class KaguyaRuntime implements InformationIngress {
             { event: "runtime.conversation.prepared", ...metrics },
             "Conversation background prepared",
           ),
+        this.options.messageAuthority
+          ? (claim, anchor, target) =>
+              this.#messageActions!.automatic(claim, anchor, target)
+          : undefined,
       );
+      if (this.options.messageAuthority)
+        this.#messageActions = new ObservedMessages(
+          core,
+          database,
+          this.options.messageAuthority,
+          this.options.outboundAllowlist ?? new GatewayAllowlist(),
+          this.options.targetDirectory,
+          this.#now,
+        );
       await core.start();
       this.#assertStarting();
       if (this.options.cadence !== undefined) {
@@ -797,6 +819,39 @@ export class KaguyaRuntime implements InformationIngress {
         throw new Error(
           "Autonomous activity requires native Memory and configured execution tools",
         );
+      if (
+        this.options.actionProviders?.some(
+          (p) => p.id === "core.observed-message",
+        ) ||
+        nativeOptions.nativeTools?.registrations.some(
+          (t) =>
+            t.providerId === "core.observed-message" ||
+            t.id === "message.submit",
+        )
+      )
+        throw new Error("reserved-message-provider");
+      const submitTool =
+        nativeOptions.nativeTools?.tasks.some((t) =>
+          t.toolIds.includes("message.submit"),
+        ) &&
+        this.#messageActions &&
+        this.options.messageAuthority
+          ? nativeMessageTool(
+              this.#messageActions,
+              this.options.messageAuthority.version,
+            )
+          : undefined;
+      if (submitTool && nativeOptions.nativeTools)
+        nativeOptions = {
+          ...nativeOptions,
+          nativeTools: {
+            ...nativeOptions.nativeTools,
+            registrations: [
+              ...nativeOptions.nativeTools.registrations,
+              submitTool.registration,
+            ],
+          },
+        };
       const continuityTools =
         memoryEnabled &&
         this.options.activations.some(
@@ -841,6 +896,7 @@ export class KaguyaRuntime implements InformationIngress {
           ...(this.options.actionProviders ?? []),
           ...(memoryTools ? [memoryTools.provider] : []),
           ...(continuityTools ? [continuityTools.provider] : []),
+          ...(submitTool ? [submitTool.provider] : []),
         ],
         core,
         ...this.options.actionEnvironment,
@@ -1167,6 +1223,8 @@ export class KaguyaRuntime implements InformationIngress {
       this.#database = undefined;
       this.#messageTargets?.close();
       this.#messageTargets = undefined;
+      this.#messageActions?.close();
+      this.#messageActions = undefined;
       this.#core = undefined;
       this.#moduleHost = undefined;
       this.#oneShotSchedule = undefined;
@@ -1395,8 +1453,12 @@ export class KaguyaRuntime implements InformationIngress {
     // reached the platform, so an earlier lease is evidence of an unknown result.
     const attempts = await required(this.#database, "database").sql.query<{
       attempts: number;
+      decision_cause: boolean;
     }>(
-      "SELECT attempts FROM information_deliveries WHERE subscription_id = $1 AND information_id = $2",
+      `SELECT attempts,EXISTS(
+          SELECT 1 FROM information_references r JOIN information_atoms c ON c.information_id=r.target_information_id
+          WHERE r.information_id=$2 AND r.relation='core:caused-by' AND c.kind='agent.action.decision.v1'
+       ) AS decision_cause FROM information_deliveries WHERE subscription_id = $1 AND information_id = $2`,
       ["kaguya.runtime.delivery", request.informationId],
     );
     if (
@@ -1415,10 +1477,21 @@ export class KaguyaRuntime implements InformationIngress {
       this.#database,
       "database",
     ).continuity.deliveryAuthorization(request.informationId);
-    const targetAuthorized = continuityDelivery
-      ? continuityDelivery.valid
-      : request.payload.platform === "web" ||
-        (await this.#messageTargets!.validateDelivery(request));
+    // 不能通过换一个 source 把引用通用决策的请求降级到旧 Web 入口。
+    const observed =
+      request.source === observedMessageSource ||
+      attempts.rows[0]?.decision_cause === true;
+    const currentGrant = observed
+      ? await this.#messageActions
+          ?.verify(request.informationId)
+          .catch(() => undefined)
+      : undefined;
+    const targetAuthorized = observed
+      ? !!currentGrant
+      : continuityDelivery
+        ? continuityDelivery.valid
+        : request.payload.platform === "web" ||
+          (await this.#messageTargets!.validateDelivery(request));
     if (
       !(
         this.options.outboundAllowlist ?? new GatewayAllowlist()
@@ -1629,7 +1702,9 @@ export class KaguyaRuntime implements InformationIngress {
           request.payload.platform,
           request.payload.destination,
         ) ||
-        !this.#messageTargets!.deliveryStillCurrent(request.informationId)
+        (observed
+          ? !currentGrant?.()
+          : !this.#messageTargets!.deliveryStillCurrent(request.informationId))
       ) {
         await finish({
           status: "cancelled",
@@ -1673,6 +1748,36 @@ export class KaguyaRuntime implements InformationIngress {
         );
       }
 
+      // 适配器可能已经做了外部操作。无法证明回执归属于当前提交时，保留未知且不改投其他会话。
+      const returnedTarget = platformDestinationSchema.safeParse(
+        receipt?.target,
+      );
+      if (
+        !returnedTarget.success ||
+        typeof receipt.ok !== "boolean" ||
+        receipt.adapterId !== request.payload.adapterId ||
+        receipt.platform !== request.payload.platform ||
+        sceneIdentity({
+          ...request.payload,
+          destination: returnedTarget.data,
+        }) !== sceneIdentity(request.payload) ||
+        (receipt.ok &&
+          receipt.outcome !== undefined &&
+          receipt.outcome !== "delivered")
+      ) {
+        await finish({
+          status: "unknown",
+          evidence: "unconfirmed",
+          result: { reason: "transport-receipt-mismatch" },
+        });
+        await this.#registerDeliveryFailure(
+          request,
+          context.informationId,
+          "Platform transport result is unknown",
+          "unknown",
+        );
+        return;
+      }
       await finish({
         status: receipt.ok
           ? "succeeded"

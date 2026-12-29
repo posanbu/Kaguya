@@ -104,6 +104,23 @@ export function advanceActivity(
   return next;
 }
 
+/** 仅向聊天模型提供自己的活动和与当前会话的关系，其他会话名、账号及索引保留在宿主。 */
+export function lifecycleForAudience(value: unknown, current: string) {
+  const { state, at, lastActivityAt, timeline } =
+    lifecycleSnapshotSchema.parse(value);
+  return {
+    state,
+    at,
+    lastActivityAt,
+    timeline: timeline.map(({ activity, scopeKey, startedAt, through }) => ({
+      activity,
+      startedAt,
+      through,
+      inCurrentConversation: scopeKey === current,
+    })),
+  };
+}
+
 /** Freeze by registration cutoff: later pulses cannot change an earlier model request. */
 export const frozenLifecycleSelector = defineInformationSelector({
   selectorId: "agent.lifecycle.frozen",

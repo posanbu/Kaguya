@@ -98,6 +98,12 @@ Qwen TTS 插件以 `agent.tts.requested.v1`、`started.v1`、`completed.v1`、`f
 
 模块可实现 `describeStartup()`，在 `start()` 成功后返回一句状态和少量安全 JSON 字段。描述无效或抛错不会否定 Host 的 `module.started`，只会追加 `module.status.failed`。
 
+## 按观察提交消息的检视范围
+
+**查看结果** — 从[入站观察与发言](./continuous/action-lifecycle#从入站观察提交消息)的请求编号追到投递结果。脚本查询返回状态和可用的编号。行动检视保留调用、执行状态与回执关联。原生工具返回 `submitted` 后仍需看最终投递结果。
+
+**隐藏参数** — 账本列表与详情对 `runtime:observed-message` 的投递请求只显示平台和消息类型。管理检视隐藏消息行动的目标、范围和参数、QQ 送达回执内的目标，以及 `message.submit` 工具原始和解析后的参数。共享执行器的旧消息行动也使用这一展示规则。原始授权、提交和回执仍存于受控数据库。现有的聊天记录、入站日志和 Prompt 调试仍可能包含正文，应继续限制访问和留存。
+
 ## Gateway / Adapter
 
 Host 先提交内存快照，再记录状态。`server.started` 包含 `runtimeReady`、`adapterHostState` 和 `degradationReasons`。`GET /api/v1/adapters/status` 使用 management token，按 adapterId 排序返回安全状态；`/healthz` 在降级时仍返回 200。

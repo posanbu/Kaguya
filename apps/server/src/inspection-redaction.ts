@@ -5,7 +5,50 @@
  * 代码库关系：server.ts 只在闭包中传入启动配置，inspection.ts 在 DTO 输出前调用；配置不进入 DTO。
  * 输入输出与副作用：接受 JSON 可序列化投影，返回独立 JSON，无日志、网络或原对象修改。
  */
-import type { JsonValue } from "@kaguya/schema";
+import type { DeepReadonly, InformationAtom, JsonValue } from "@kaguya/schema";
+import { observedMessageSource } from "@kaguya/database";
+import { nativeToolWireName } from "@kaguya/runtime";
+
+const submitName = nativeToolWireName("message.submit", "1");
+
+/** 列表、详情和反向引用共用展示范围，原始账本不变。 */
+export function inspectionPayload(atom: DeepReadonly<InformationAtom>) {
+  if (
+    atom.kind === "core.delivery.requested" &&
+    atom.source === observedMessageSource
+  ) {
+    return { platform: atom.payload.platform, messageKind: "text" };
+  }
+  if (atom.kind === "agent.situation.frozen") {
+    const copy = { ...atom.payload };
+    delete copy.scopeKey;
+    return copy;
+  }
+  return atom.payload;
+}
+
+const messageFields = new Set([
+  "arguments",
+  "args",
+  "input",
+  "rawInput",
+  "target",
+  "scope",
+  "sceneId",
+]);
+function isMessageAction(v: Record<string, unknown>) {
+  return (
+    (typeof v.ok === "boolean" &&
+      v.platform === "qq" &&
+      typeof v.adapterId === "string" &&
+      !!v.target) ||
+    v.providerId === "runtime.message" ||
+    v.providerId === "core.observed-message" ||
+    v.toolName === "message.submit" ||
+    v.toolName === submitName ||
+    v.name === submitName
+  );
+}
 const hidden = "[REDACTED]";
 const sensitive =
   /^(?:.*(?:apikey|accesstoken|refreshtoken|gatewaytoken|password|passwd|secret|credential|privatekey|accesskey).*|token|authorization|cookie|setcookie)$/i;
@@ -76,15 +119,22 @@ export function createInspectionRedactor(configuration: unknown) {
     )
       return value;
     if (Array.isArray(value)) return value.map(redact);
-    if (value && typeof value === "object")
+    if (value && typeof value === "object") {
+      // 原生工具既有标准化输入，也在 providerOptions 中保留一份精确参数。
+      const protectedMessage = isMessageAction(
+        value as Record<string, unknown>,
+      );
       return Object.fromEntries(
         Object.entries(value)
           .filter(([, v]) => v !== undefined)
           .map(([key, v]) => [
             cleanText(key),
-            isSecret(key) ? hidden : redact(v),
+            isSecret(key) || (protectedMessage && messageFields.has(key))
+              ? hidden
+              : redact(v),
           ]),
       );
+    }
     return null;
   }
   return redact;

@@ -6,6 +6,7 @@ export interface RawScope {
   readonly platform: string;
   readonly adapterId: string;
   readonly destination: PlatformDestination;
+  readonly selfId?: string;
 }
 export interface RawReference {
   readonly relation: string;
@@ -37,6 +38,8 @@ export interface RawContextAccess {
     readonly turnInformationId: string;
     readonly asOf: string;
     readonly scope: RawScope;
+    /** 模型的目标受众只看当前会话。未指定时保留宿主的跨会话时间线读取。 */
+    readonly audience?: "current";
     readonly unreadInformationIds: readonly string[];
   }): Promise<FrozenRawContext>;
 }
@@ -147,6 +150,7 @@ function deliveryEvidence(
     ![
       "core.message.assistant.text",
       "agent.heavy.message.content.confirmed",
+      "agent.action.decision.v1",
     ].includes(source.kind)
   )
     return undefined;

@@ -19,7 +19,7 @@ description: 查看 Light、Heavy 与结构化输出协议的生产模板，以�
 
 ## Light：决定是否交给 Heavy
 
-情境运行模块先等待原始 Memory 写入越过本轮账本上界，再冻结 `global_context` 与 `scope_context`。前者包含近十分钟各 scope 的运行事件；后者包含当前 scope 近十分钟、窗口前最近三十条语义事件及全部带“未读”标记的本轮入站原文。两块文本及完整来源 ID 持久化在同一个冻结事实中。Light 还读取身份、选中记忆、平台参与策略、当前会话背景和 `decision_state` 中的动作及等待预算。[变量编译位置](https://github.com/posanbu/Kaguya/blob/main/packages/modules/src/first-party/router/light.ts)、[原始 Memory 读取](https://github.com/posanbu/Kaguya/blob/main/packages/database/src/raw-event-store.ts)。
+情境运行模块先等待原始 Memory 写入越过本轮账本上界，再冻结 `global_context` 与 `scope_context`。前者只附上经过受众筛选的自身活动与状态，不再拼接各会话的原始事件。后者包含当前会话近十分钟、窗口前最近三十条语义事件及全部带“未读”标记的本轮入站原文。两块文本及完整来源 ID 持久化在同一个冻结事实中。Light 还读取身份、选中记忆、平台参与策略、当前会话背景和 `decision_state` 中的动作及等待预算。[变量编译位置](https://github.com/posanbu/Kaguya/blob/main/packages/modules/src/first-party/router/light.ts)、[原始 Memory 读取](https://github.com/posanbu/Kaguya/blob/main/packages/database/src/raw-event-store.ts)。
 
 冻结事实生成后，注意模块只读取元信息。允许观察时，独立 Router 调用 Light。`defer` 保留未读范围。当前 Light 任务输出 `message | wait | silent` 和结构化原因码。`message` 只附带必要的目标信息，不传话题、回复动作、焦点、语气或写作建议。Model Task 不再保存版本字段；已完成任务的请求仍保留原始 Prompt。
 
@@ -74,7 +74,7 @@ Heavy 普通回应任务追加 `action_records`。这些记录来自冻结边界
 
 Model Task 在调用前保存实际 `messages`。请求以同一冻结输入重试。完成后保存服务返回的原生消息、推理项与协议元数据。沉默也保存这些内容。取消或已被替代的结果不进入后续接续。Light 与 Heavy 的记录分开。
 
-LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heavy 接续按原顺序保留兼容模型的原生返回，再附上已记录的执行结果和当前冻结 Prompt。模型身份改变时，只在工具交互闭合后开始新的请求历史。不可读数据保持原形，不转写成正文。
+LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heavy 接续只保留来源回合和实际目标都属于本会话、登录身份一致的兼容模型返回，再附上已记录的执行结果和当前冻结 Prompt。历史索引带有会话范围，读取时仍核对来源。旧请求保留原貌，不能据此推断旧输入已经清理。模型身份改变时，只在工具交互闭合后开始新的请求历史。不可读数据保持原形，不转写成正文。
 
 原始证据窗口仍使用既有 32,000 字目标预算。接续的基础上下文按 UTF-8 JSON 字节检查 128,000 字节上限。冻结媒体另行计量，上限为 30 MiB；最终请求的字节上限为基础预算加已保存的媒体字节数。这是保守容量约束，不是精确 token 计数。先保留未完成行动、等待、未知结果和未配对工具，再选取可容纳的近期闭合片段。必要内容仍超限时记录受阻，不调用摘要模型。原账本记录不删除。
 
@@ -114,7 +114,7 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 
 普通回复在有冻结会话背景时，于主模板后追加 `conversation-background`。Light 与普通 Heavy 请求还由宿主强制追加 `native_memory`，包含固定摘要、动态结果、版本和降级信息。固定摘要不占动态召回额度，表达记忆只影响措辞。已获授权的跨会话发送使用独立的 automatic/admin 模板，输入为已批准的 `instruction` 和可用的冻结背景。[分支位置](https://github.com/posanbu/Kaguya/blob/main/packages/modules/src/first-party/heavy/index.ts)。
 
-自动跨群发送时，宿主用已授权的引用在本轮冻结目录中查找唯一的 `targetGroup`，向正文生成提供群名和可用的规模。来源会话的人物投影保持精简，不附带来源群角色、其他候选、账号或群号。
+自动跨群发送时，宿主用已授权的引用在本轮冻结目录中查找唯一的 `targetGroup`，向正文生成提供群名和可用的规模。这里不附带来源私聊的人物、角色、历史或其他候选。授权说明本身仍可能含有私有信息。配置 `messageAuthority` 后，宿主在生成前检查说明，在投递前另行检查具体正文，跨受众必须两次通过 `release`。
 
 ::: code-group
 
@@ -158,7 +158,7 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 
 ## 人物背景与补查变量
 
-情境冻结前先补齐有实际来源的最小摘要。`native_memory` 同时保存固定摘要、相关人物细节和未确认的人物候选。证据类型及时间随节点进入实际请求。候选不是身份绑定。全局近期事件背景继续沿用原装配流程。
+情境冻结前先补齐有实际来源的最小摘要。`native_memory` 同时保存固定摘要、相关人物细节和未确认的人物候选。证据类型及时间随节点进入实际请求。候选不是身份绑定。共享的自我资料和显式记忆有各自的可见性策略。对原始事件的筛选不会清理已保存的记忆或历史请求。
 
 普通 Heavy 的结构化输出增加 `recall(query, candidateIds)`。检索结果保存为独立事实后，宿主追加 `memory_recall` 变量。变量记录本次表达已经使用的结果及剩余额度。原始 `native_memory` 不变。接续段使用上一段的有效 Prompt，并替换 `speech_continuation`，保留补查记录。每次完整表达最多主动补查两次，Light 不使用此动作。
 
@@ -168,7 +168,7 @@ LLM 客户端接受文本 `prompt` 或结构化 `messages`，两者互斥。Heav
 
 `agent.lifecycle` 统一管理 `pulse`、`activity`、`sleep` 和 `observation`。清醒时每 5 秒通过 Scheduler 推进活动，不因节拍直接调用模型。活动状态和目标会话不变时延长当前段，变化时新增段并记录一次内部过渡句。普通节拍不进入长期记忆形成流程。
 
-情境只读接口独立返回最新生命周期快照，即使没有模型请求也能更新。Router 按当前回合的注册水位冻结活动快照，并将最近十分钟的合并时间线放入全局上下文。仍在持续的活动保留原始开始时间。后续节拍不修改已经冻结的上下文。
+情境只读接口独立返回最新生命周期快照，即使没有模型请求也能更新。Router 按当前回合的注册水位冻结活动快照，并把合并后的活动类型、时间和是否在本会话的标记放入全局上下文。其他会话的标识和活动描述不会随这条时间线传入。仍在持续的活动保留原始开始时间。后续节拍不修改已经冻结的上下文。
 
 原生模型历史保留回复时间、目标来源和已冻结的会话背景。当前目录可为相关来源补充已核实的群名及核实时间，缺失名称保持未知。历史回复是过去的输出，不是当前活动证据。回答“在干嘛”应依据当前活动。普通跨群话题不自动构成保密信息，受到质疑时应核对来源并撤回无依据的说法。
 

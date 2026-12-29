@@ -375,6 +375,7 @@ export const deliveryRequestedInformationKind = defineInformationKind({
       targetKinds: [
         assistantTextInformationKind.kind,
         "agent.heavy.message.content.confirmed",
+        "agent.action.decision.v1",
       ],
     },
     "core:context": contextReference,

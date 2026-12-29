@@ -87,6 +87,61 @@ Intent 固定 `operationId`、run、decision、observation、Memory revision、�
 
 Schema 以新增 action 授权、run、head、receipt 和 outbox 表的方式增量初始化，不删除旧表或改写历史 turn payload。当前测试使用受控 provider 验证真实执行次数，并覆盖 PGlite 与 PostgreSQL；Linux broker 协议另有持久 journal 与实际 SO_PEERCRED 测试；真实容器镜像、桌面、TTS 和设备分别完成实际环境验收。
 
+## 从入站观察提交消息
+
+可信宿主可以让脚本直接使用已登记的输入。收到新消息、形成判断、申请发送和获得回执是四件独立的事。系统不会定时插入“让我想想”，也不规定先说一句还是继续思考。
+
+**启用条件** — 默认没有 `runtime.messageActions`。创建 `KaguyaRuntime` 时传入 `messageAuthority`，启动后才可使用。宿主提供非空的 `version` 和同步的 `allows` 函数，核对调用来源、消费者、登录身份、会话、操作与精确文字。策略抛错或没有明确返回 `true` 时拒绝。版本变化使旧授权失效。Web 只允许当前会话，QQ 还要求同一适配器、同一在线账号、可达目标和出站许可。
+
+**读取与发送分离** — 以下为可信宿主中的片段，假设已启动的 `runtime` 使用了 `database`，并给消费者 `script` 授予有限的同会话文字权限。`address` 是实际入站的会话地址。`root` 是账本中已经登记的 `core.message.inbound.text`，要用它的编号，不能用提交入站时返回的上下文编号。`text` 由调用方选择。
+
+::: code-group
+
+```ts [同一会话中提交一条消息 ~vscode-icons:file-type-typescript~]
+const actions = runtime.messageActions;
+if (!actions) throw new Error("message-actions-disabled");
+const page = await database.observations.freezeNext({
+  consumerId: "script",
+  policyVersion: "v1",
+  address,
+  capture: "ingress",
+  kinds: ["core.message.inbound.text"],
+  throughInformationId: root.informationId,
+  resultKind: "agent.action.decision.v1",
+});
+if (page?.complete) {
+  const grant = await actions.propose({
+    observationId: page.observationId,
+    target: address,
+    text,
+  });
+  await database.observations.finish(
+    page.observationId,
+    grant.decisionInformationId,
+  );
+  const { requestId } = await actions.commit({ grantId: grant.grantId, text });
+  const receipt = await actions.status(grant.grantId);
+}
+```
+
+:::
+
+`finish` 记录观察的消费进度。提交前须保存授权编号和待提交的精确内容，以便进程中断后找回。重复提交同一版会返回原请求编号。入队后可以按授权编号再次查询，不应把请求编号或脚本返回值当作已送达。查询结果只含状态和可用的请求、回执编号。授权编号应作为受限凭据保管，不交给模型。
+
+**操作与版本** — 一次有效观察以本页最后的入站事实为锚点。锚点、完整目标和 `operationId` 共同标识一次操作。默认值 `reply` 与旧路由的首条消息及原生工具共用。即使配置了两个写作实例，同一次输入上面向同一目标的两份首条草稿也只能有一份取得执行权，两个请求各有结果。私聊 A 的回复与群 B 的发言使用不同目标，互不占用。同一目标有意发送另一条消息时，另选一个经宿主允许的标识。重复请求、替换正文或重试不得借此绕过排他检查。
+
+**撤销和更正** — 草稿从观察登记开始有效 5 分钟。替换时向 `propose` 同时传入旧 `grantId` 作为 `replaces`、旧 `revision` 作为 `expectedRevision`，沿用观察、目标与操作标识。`cancel(grantId)` 可取消尚未取得执行权的当前版本，包括已入队的版本。旧版本、已锁定操作和过期依据不能用来发新消息。平台接手后的撤回是另一项能力。普通聊天中的更正由主体理解。
+
+**来源和受众** — `allows` 允许发言也不自动允许披露。跨会话须再由 `release` 核准本次来源、目的地与文字。接入策略后，现有自动跨会话路径在生成前审核 `phase: "instruction"` 的说明，发送前审核 `phase: "message"` 的成文。未接入时保留原有自动授权。管理端仍只能确认对应的已暂存正文与内容段。不要无条件批准模型提出的内容。
+
+**原生工具** — 宿主还须在 `nativeTools.tasks` 为 `agent.heavy` 的 `agent.heavy.respond` 显式列出 `message.submit`。工具只能传 `{ text }`，宿主从已登记的工具调用和观察恢复当前目标。不能指定账号、换群或借用管理员确认。工具只返回 `submitted` 和请求编号。工具调用记录与最终投递有独立的回执。
+
+**上下文回流** — 成功投递的文字在目的会话续接。QQ 的失败回执只有在来源、目标和登录账号都匹配时才带回尝试过的文字，未送达的跨群草稿不会出现在收件群的聊天背景中。详见[检视范围](../observability#按观察提交消息的检视范围)。
+
+**恢复** — `staged` 已准备，`pending` 已入队，`superseded` 已被新版替代，`cancelled` 已取消，`rejected` 未获放行，`delivered` 已核实送达。已交给平台但回执丢失或互相矛盾时保留 `unknown`，重启或重复提交不会自动补发。这个保证限于同一持久数据库中的同一逻辑操作。平台本身没有提供恰好送达一次的承诺。
+
+复现用例见[宿主脚本与隔离传输](https://github.com/posanbu/Kaguya/blob/main/packages/runtime/src/observed-message.test.ts)、[自动跨会话](https://github.com/posanbu/Kaguya/blob/main/apps/server/src/natural-message-targets.test.ts)和 [Web 原生工具](https://github.com/posanbu/Kaguya/blob/main/apps/server/src/web-chat.integration.test.ts)。
+
 ## Linux 隔离工具环境
 
 宿主可通过 `LinuxEnvironmentClient` 连接专用账户的 Unix broker。将 `client.provider()` 注入 `RuntimeOptions.actionProviders`，将 `client.actionHooks` 注入 `RuntimeOptions.actionEnvironment`；环境管理 API 由宿主调用，不自动开放为模型工具。`acquire` 返回公开环境引用，私有 token 仅保留在客户端内存与 socket 请求中。安装入口与完整 helper 合同见仓库 `scripts/linux-environments/README.md`。

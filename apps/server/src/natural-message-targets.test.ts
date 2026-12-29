@@ -39,6 +39,8 @@ async function fixture(
   outputs: unknown[],
   options: {
     memory?: boolean;
+    script?: boolean;
+    authority?: import("@kaguya/runtime").MessageAuthority;
     groupLight?: boolean;
     unavailable?: boolean;
     beforeOnlineLookup?: (adapterId?: string) => Promise<void>;
@@ -189,6 +191,10 @@ async function fixture(
     const runtime = new KaguyaRuntime({
       ...composition,
       outboundAllowlist: policy,
+      ...(options.script
+        ? { messageAuthority: { version: "test", allows: () => true } }
+        : {}),
+      ...(options.authority ? { messageAuthority: options.authority } : {}),
       targetDirectory: {
         peekTargets: () =>
           options.unavailable
@@ -269,6 +275,7 @@ async function fixture(
       generation = "new-generation";
     },
     service: () => runtime.messageTargets!,
+    actions: () => runtime.messageActions!,
     core: () => core,
     submit: (m: PlatformInboundMessage) => runtime.submit(m),
     restart: async (groupLight?: boolean) => {
@@ -521,8 +528,14 @@ it.each([
         ? { outputMode: "object" }
         : { outputMode: "text" },
     );
-    expect(JSON.stringify(composed.payload.prompt)).toContain("当前研究群");
-    expect(JSON.stringify(composed.payload.prompt)).toContain("小明");
+    if (destination === "source-group") {
+      expect(JSON.stringify(composed.payload.prompt)).toContain("当前研究群");
+      expect(JSON.stringify(composed.payload.prompt)).toContain("小明");
+    } else {
+      expect(JSON.stringify(composed.payload.prompt)).not.toMatch(
+        /当前研究群|小明/,
+      );
+    }
     expect(JSON.stringify(composed.payload.prompt)).not.toContain("无关会话");
     expect(JSON.stringify(composed.payload.prompt)).not.toContain(
       "other-group",
@@ -550,19 +563,11 @@ it.each([
       const conversation = graph.find(
         (atom) => atom.informationId === background.informationIds[0],
       )!;
-      const saved = conversation.payload.background as {
-        name: string;
-        scope: string;
-        participants: {
-          label: string;
-          name: string;
-          relation: string;
-          identityStatus: string;
-        }[];
-      };
+      expect(conversation.kind).toBe(
+        "agent.router.conversation.context.frozen",
+      );
       expect(JSON.parse(background.content)).toEqual({
-        scope: saved.scope,
-        name: saved.name,
+        scope: destination === "other-group" ? "group" : "private",
         ...(destination === "other-group"
           ? {
               targetGroup: {
@@ -571,14 +576,6 @@ it.each([
               },
             }
           : {}),
-        participants: saved.participants.map(
-          ({ label, name, relation, identityStatus }) => ({
-            label,
-            name,
-            relation,
-            identityStatus,
-          }),
-        ),
       });
       expect(prompt.variables[1]).toEqual({
         name: "instruction",
@@ -1264,6 +1261,216 @@ it(
     ).toBe(true);
     expect((first.payload.frame as any).memory.fixed).toContainEqual(basic);
     expect(basic.content).not.toContain("尚无相互介绍");
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each(["script", "automatic"])(
+  "shares the first send with the old router when %s wins",
+  async (winner) => {
+    let submitFromTool: () => Promise<{ requestId: string }>;
+    let scriptRequest: string | undefined;
+    const f = await fixture(
+      [
+        async () => {
+          if (winner === "script")
+            scriptRequest = (await submitFromTool()).requestId;
+          return speak;
+        },
+      ],
+      { script: true },
+    );
+    submitFromTool = async () => {
+      const [input] = await f.database.information.find({
+        kinds: ["core.message.inbound.text"],
+        limit: 1,
+      });
+      const address = {
+        platform: "qq",
+        adapterId: "test",
+        destination: { kind: "group" as const, groupId: "source-group" },
+      };
+      const observed = await f.database.observations.freezeNext({
+        consumerId: "script",
+        policyVersion: "v1",
+        address,
+        kinds: ["core.message.inbound.text"],
+        resultKind: "agent.action.decision.v1",
+        capture: "ingress",
+        throughInformationId: input!.informationId,
+      });
+      const draft = {
+        observationId: observed!.observationId,
+        target: address,
+        text: "tool-output",
+      };
+      const grant = await f.actions().propose(draft);
+      return f.actions().commit({ grantId: grant.grantId, text: draft.text });
+    };
+    await f.submit(f.message("shared", { text: "ordinary-input" }));
+    await f.settle();
+    if (winner === "automatic")
+      await expect(submitFromTool()).rejects.toThrow("version-conflict");
+    expect(f.requests.map((r) => r.model)).toEqual([
+      "deepseek-light",
+      "deepseek-heavy",
+    ]);
+    expect(f.delivered).toHaveBeenCalledTimes(1);
+    expect(f.delivered).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        text: winner === "script" ? "tool-output" : "reply-body",
+      }),
+      expect.anything(),
+    );
+    const atoms = await f.atoms();
+    expect(
+      atoms.filter((a) => a.kind === "core.delivery.delivered"),
+    ).toHaveLength(1);
+    if (winner === "script") {
+      expect(
+        atoms
+          .find((a) => a.kind === "core.delivery.delivered")!
+          .references.some((r) => r.informationId === scriptRequest),
+      ).toBe(true);
+      expect(
+        atoms.filter((a) => a.kind === "core.delivery.failed"),
+      ).toHaveLength(1);
+    }
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each([
+  [false, true],
+  [true, true],
+  [false, false],
+] as const)(
+  "keeps private events outside the group model input (memory %s, sent %s)",
+  async (memory, sent) => {
+    const f = await fixture([choose("group", "mentioned"), speak], { memory });
+    if (!sent) f.delivered.mockRejectedValueOnce(new Error("missing-receipt"));
+    await f.submit(
+      f.message("private-marker", {
+        target: { kind: "private", userId: "speaker-account" },
+        text: "去协作群说会议三点开始。PRIVATE_NOTE_849",
+        mentions: [],
+        sender: { userId: "speaker-account", nickname: "PRIVATE_ALIAS_049" },
+      }),
+    );
+    await f.settle();
+    expect(f.requests.map((r) => r.model)).toEqual([
+      "deepseek-light",
+      "deepseek-heavy",
+    ]);
+    expect(JSON.stringify(f.requests[0])).toContain("PRIVATE_NOTE_849");
+    expect(JSON.stringify(f.requests[1])).toContain("会议三点开始");
+    expect(JSON.stringify(f.requests[1])).not.toMatch(
+      /PRIVATE_NOTE_849|PRIVATE_ALIAS_049|speaker-account/,
+    );
+    await f.submit(
+      f.message("public-marker", {
+        target: { kind: "group", groupId: "other-group" },
+        text: "PUBLIC_MARKER_923",
+        sender: { userId: "other", nickname: "Visitor" },
+      }),
+    );
+    await f.settle();
+    expect(f.requests.slice(2).map((r) => r.model)).toEqual([
+      "deepseek-light",
+      "deepseek-heavy",
+    ]);
+    for (const request of f.requests.slice(2)) {
+      expect(JSON.stringify(request)).toContain("PUBLIC_MARKER_923");
+      expect(JSON.stringify(request).includes("reply-body")).toBe(sent);
+      expect(JSON.stringify(request)).not.toMatch(
+        /PRIVATE_NOTE_849|PRIVATE_ALIAS_049|speaker-account/,
+      );
+    }
+    expect(f.delivered).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(f.delivered.mock.calls)).not.toMatch(
+      /PRIVATE_NOTE_849|PRIVATE_ALIAS_049|speaker-account/,
+    );
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it.each(["instruction", "message", "released"])(
+  "binds legacy automatic cross-audience release at %s",
+  async (stop) => {
+    const exposures: string[] = [];
+    const f = await fixture([choose("group", "mentioned")], {
+      authority: {
+        version: "v-1",
+        allows: () => true,
+        release: (input) => {
+          exposures.push(input.phase);
+          return (
+            input.origin === "automatic" &&
+            input.source.destination.kind === "private" &&
+            input.target.destination.kind === "group" &&
+            input.phase !== stop &&
+            input.text ===
+              (input.phase === "instruction" ? "会议三点开始" : "reply-body")
+          );
+        },
+      },
+    });
+    await f.submit(
+      f.message("release-private", {
+        target: { kind: "private", userId: "speaker-account" },
+        text: "去协作群告知会议三点开始",
+        mentions: [],
+      }),
+    );
+    await f.settle();
+    expect(exposures).toContain("instruction");
+    if (stop !== "instruction") expect(exposures).toContain("message");
+    expect(f.requests).toHaveLength(stop === "instruction" ? 1 : 2);
+    expect(f.delivered).toHaveBeenCalledTimes(stop === "released" ? 1 : 0);
+  },
+  sequentialWaitTestTimeoutMs,
+);
+
+it(
+  "retains same-audience native history across turns and uses the last scoped freeze as its scan boundary",
+  async () => {
+    const f = await fixture([speak, speak, speak]);
+    await f.submit(f.message("anchor-a", { text: "first-local-marker" }));
+    await f.settle();
+    const first = (await f.atoms()).find(
+      (a) => a.kind === "agent.router.turn.context.completed",
+    )!;
+    const find = vi.spyOn(f.database.information, "find");
+    try {
+      await f.submit(f.message("anchor-b", { text: "second-local-marker" }));
+      await f.settle();
+      const reads = find.mock.calls
+        .map(([q]) => q)
+        .filter(
+          (q) =>
+            q.kinds?.includes("core.model.task.completed") &&
+            q.payloadContains?.taskId === "agent.heavy.respond" &&
+            q.registrationOrder &&
+            !q.informationIds,
+        );
+      expect(reads.length).toBeGreaterThan(0);
+      expect(
+        reads.every((q) => q.afterInformationId === first.informationId),
+      ).toBe(true);
+    } finally {
+      find.mockRestore();
+    }
+    await f.restart();
+    await f.submit(f.message("anchor-c", { text: "third-local-marker" }));
+    await f.settle();
+    const heavy = f.requests.filter((r) => r.model === "deepseek-heavy");
+    expect(heavy).toHaveLength(3);
+    expect(JSON.stringify(heavy[2])).toContain("first-local-marker");
+    expect(JSON.stringify(heavy[2])).toContain("second-local-marker");
+    expect(
+      heavy[2]!.messages.filter((m: any) => m.role === "assistant"),
+    ).toHaveLength(2);
   },
   sequentialWaitTestTimeoutMs,
 );

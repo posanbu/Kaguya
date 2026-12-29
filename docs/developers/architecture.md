@@ -173,6 +173,14 @@ Server 将生效的 GatewayAllowlist 和 AdapterHost 目录注入 Runtime。自�
 
 最终目的地检查覆盖错误模块输出、重放及配置显式应用后的恢复领取；拒绝使用不含目标 ID 的失败 payload。成功投递的跨会话 assistant 可通过确认因果链进入目标会话历史。接口见 [HTTP API](../reference/http-api.md)，操作见[跨会话消息](../guide/message-targets.md)。
 
+## 从观察到消息投递
+
+宿主选择是否安装 `messageAuthority`。[按观察提交消息](./continuous/action-lifecycle#从入站观察提交消息)和已启用的原生 `message.submit` 工具复用现有 delivery 与 ActionStore。执行器从登记槽、观察与决策重建发送依据。即使请求复制了合法决策的引用，登记槽不匹配也会拒绝。旧模型路径仍可读取原有决策和回合。旧请求只保存回合编号时，若同一回合的观察已被替换，延迟到达的请求仍按原观察检查并拒绝执行。新版本需要单独授权。
+
+数据库增量建立 `information_message_operations` 和 `information_message_grants`。前者按入站锚点、实际目标和操作标识串行比较版本并登记唯一执行权。后者保存每个版本的观察依据、目标、内容摘要、有效期和策略版本。最终检查与取消使用同一行动锁，平台调用在事务外进行。跨受众额外核准具体文字。没有完整观察的历史请求保留原兼容语义。
+
+**查找历史位置** — 情境快照按会话和登录身份分开。查找单类事件时，存储层用事件类型与范围的等值条件定位上一次快照，再按登记位置补读新增结果。缺少该范围快照时仍须检查已有模型历史，首次接入或升级后重建的成本应单独测量。
+
 ## 观察式调度与创建阶段防积压
 
 系统在入站通知注册时直接为所属 scope 产生非语义观察机会，不把每条消息定义为必须回复的回合。Arousal 不调用模型、不读取正文，维护初始为 `awake` 的持久化唤醒状态，并按通知、Focus、周期复查和 one-shot 时间事实决定 `observe | defer`。observe 后 Light 才独占相关性、话题选择、参与价值及 `message | wait | silent`。正文生成仍只发生在获准 message 后。`turn`、`candidate`、`claim` 是持久化调度、幂等与并发控制事实，不保证逐条回复。

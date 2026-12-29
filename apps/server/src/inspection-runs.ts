@@ -250,7 +250,9 @@ export function runInspection(d: DomainReader) {
             wireName: c.call.toolName,
             validation: c.call.validation,
             arguments: d.safe(
-              valid ? { rawInput: c.call.rawInput, input: c.call.input } : null,
+              valid && declaration?.id !== "message.submit"
+                ? { rawInput: c.call.rawInput, input: c.call.input }
+                : null,
             ),
             modelCompletedInformationId: c.completed_id,
             intent: c.intent_id
