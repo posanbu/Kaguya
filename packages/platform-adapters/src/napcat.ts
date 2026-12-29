@@ -149,7 +149,11 @@ export class NapCatActionClient
         };
       }),
     ];
-    return { generation: `${this.directoryGeneration}:${account}`, candidates };
+    return {
+      generation: `${this.directoryGeneration}:${account}`,
+      selfId: account,
+      candidates,
+    };
   }
 
   private query(action: string): Promise<unknown> {

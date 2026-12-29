@@ -155,7 +155,19 @@ Memory 开启时，composition 自动加入原始写回模块；配置相应 pro
 
 ## 跨会话目标授权
 
-Server 将当前生效 GatewayAllowlist 和 AdapterHost 目录注入 Runtime。MessageTargetService 只向管理路由暴露解析与两阶段批准，向 Heavy 注入的 capability 则是仅含 prepare/stage 的冻结门面，不暴露 Core、目录或批准方法。授权事实本身不构成权限；Runtime 的私有授权记录绑定具体 intent、assistant、目标、连接代次及有效期，重启后默认失效。
+### 被动背景与在线查询
+
+**消息入站** — OneBot 适配器正规化发言人、群内角色、提及和回复关系。Router 与 Heavy 通过独立的 `kaguya:conversation-context` 能力读取同一份 `agent.router.conversation.context.frozen`。投影只接收冻结输入、已有历史和同步的 `peekTargets`。目录缺失时保留本轮输入，Web 不读 QQ 目录。复用持久化投影不会自动恢复跨会话权限。
+
+**目录更新** — AdapterHost 在连接、Runtime 与入站都就绪时按 adapter 预热。每次完整查询成功四分钟后再刷新，失败清空并在三十秒后重试。刷新尚未返回时旧快照最多可用五分钟。暂停、停止与断线移除快照和计时器。旧连接的迟到结果不能写回。目录视图带登录账号、连接代次和观察时间，来源账号缺失或不一致时跳过补充。只提供 `listTargets` 的实现仍可用于管理端在线查询。
+
+**投影边界** — 先区分账号与平台，再按目标去重。当前来源可补充群名和规模，额外目标默认按出站白名单过滤。被隐藏的同名目标参与歧义检查，既不展示也不占候选额度。已有事实中的群名核实时间取自目录的观察时间。无快照与已成功读取空目录分别表现为 `unavailable` 和 `available`。
+
+### 行动与最终裁决
+
+Server 将生效的 GatewayAllowlist 和 AdapterHost 目录注入 Runtime。自动跨会话路由和管理端两阶段批准复用 MessageTargetService。运行中的 `kaguya:message-authorization` 提供路由、正文准备和暂存。私有授权记录绑定具体 intent、assistant、目标、连接代次及有效期，重启后失效。
+
+来自快照的候选只有不透明引用。自动跨会话路由对原 adapter 在线复核登录账号、连接代次、出站权限和目标。按名称选择时还会核对名称及其唯一性。其他账号的目录超时不会阻塞这次复核。管理端的全局查询继续要求所有参与目录返回完整结果。普通当前会话回复沿用现有出站检查。
 
 管理端批准的说明保存在 `agent.router.message.target.authorized`，作为独立冻结上下文。跨会话 intent 沿用 target/turn/memoryInformationIds 契约，引用该上下文及独立 candidate/claim；candidate 保留原观察触发溯源并标记 managementAuthorizationId，Router 不为它重复规划。正文确认产生 `agent.heavy.message.content.confirmed`，唤醒 Heavy 共用的 release 函数创建原有 delivery 请求。
 

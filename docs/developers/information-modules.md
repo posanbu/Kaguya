@@ -187,6 +187,10 @@ Light、Heavy 和 JSON Schema 协议的生产模板原文与装配入口见 [LLM
 
 声明变量可出现零次或多次，实际使用的逻辑变量进入 provenance；未知变量、动态或递归 partial 和非内建 helper 会在启动时失败。替换不做 XML/HTML 逃逸或额外包裹，数据边界由模板作者负责。跨会话授权的渲染器由 composition 装配后注入 Runtime，宿主只提供已授权说明、冻结背景及其来源引用；模板修改不改变目标复核、正文确认或投递权限。
 
+## 会话背景读取
+
+需要背景时单独声明 `conversationContextCapability`，调用 `conversation(turn)` 读取有来源的冻结事实。该能力不提供在线目录、路由、投递或批准操作。Router 可以读取受限候选，普通 Heavy 只把 `background` 写入正文提示词。旧装配仍可通过原有授权实现的可选 `conversation` 方法提供背景，新装配优先使用独立能力。冻结 Kind、引用关系和旧事实的读取方式不变。
+
 ## Message Intent 与 Heavy
 
 观察完成、硬门禁通过且 Light 判定 message 后，Router 为一个冻结 turn 确定性创建一次 `agent.router.message.intent.requested`。其严格 payload 包含 `target: { adapterId, platform, destination }`、`turn: { candidateInformationId, claimInformationId, contextInformationId }` 与 `memoryInformationIds`。`target` 取自冻结 turn 的最新入站来源；意图本身不复制源正文、源平台消息 ID、发送者信息或引用标记。

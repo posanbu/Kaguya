@@ -422,6 +422,31 @@ it("uses the injected authorized prompt without changing frozen instructions or 
   );
   expect(f.send).not.toHaveBeenCalled();
 }, 20000);
+it("correlates ordinary ingress and context timings without logging the message or directory", async () => {
+  const f = await fixture();
+  const events = f.logs.map(
+    (line) => JSON.parse(line) as Record<string, unknown>,
+  );
+  const ingress = events.find((e) => e.event === "runtime.ingress.registered");
+  const views = events.filter(
+    (e) => e.event === "runtime.conversation.prepared",
+  );
+  expect(ingress?.contextInformationId).toEqual(expect.any(String));
+  expect(views).toEqual([
+    expect.objectContaining({
+      contextInformationId: ingress!.contextInformationId,
+      scope: "web",
+      resolution: "unavailable",
+      targetCount: 0,
+      readMs: expect.any(Number),
+      projectMs: expect.any(Number),
+      registerMs: expect.any(Number),
+    }),
+  ]);
+  expect(JSON.stringify(views)).not.toMatch(
+    /private-source|研究组|同事|senderId|accountId|groupId|userId/,
+  );
+});
 it("invalidates candidates on reconnect and returns unavailable on directory failure", async () => {
   const f = await fixture();
   const result = await f.service.resolve({ mode: "id", value: "200" });

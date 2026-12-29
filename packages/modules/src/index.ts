@@ -116,6 +116,10 @@ export { createNativeMemoryModule } from "./first-party/memory-native/index.js";
 
 export * from "./first-party/message-authorization.js";
 export {
+  conversationContextCapability,
+  type ConversationContextReader,
+} from "./first-party/conversation-context.js";
+export {
   identityAliasesTemplateDeclaration,
   identityNameTemplateDeclaration,
   identityPersonaTemplateDeclaration,

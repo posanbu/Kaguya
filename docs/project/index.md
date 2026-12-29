@@ -82,6 +82,14 @@ InformationLedger 已改为异步端口；PostgreSQL 17 实现追加式存储、
 
 ## 后续方向
 
+### OneBot 与实时文本双工（分阶段实施）
+
+[设计与验收方案](../developers/onebot-duplex)由[里程碑 #9](https://github.com/posanbu/Kaguya/milestone/9) 和[设计总纲 #346](https://github.com/posanbu/Kaguya/issues/346) 跟踪。核心约束是保留同一个主体对不同会话的连续认识。宿主管理信息来源、可见范围与实际操作结果，主体选择是否开口、何时追问或改变计划。
+
+**已有实现** — [会话背景与目标授权](../developers/architecture#跨会话目标授权) 分开。普通接话使用冻结输入与本地快照，跨会话发送仍有独立复核。可通过[运行观测](../developers/observability#逐段定位接话等待)区分入站登记、背景准备和模型调用。
+
+**规划中** — [主动补查和撤回事件 #348](https://github.com/posanbu/Kaguya/issues/348) 与[通用行动依据 #349](https://github.com/posanbu/Kaguya/issues/349) 分别扩展读取和操作边界。[双工调度 #350](https://github.com/posanbu/Kaguya/issues/350) 验证长考时的插话、资源隔离与未发内容修订。[设置诊断 #351](https://github.com/posanbu/Kaguya/issues/351) 用实际生效配置和瓶颈提示设置者。[真人评估 #352](https://github.com/posanbu/Kaguya/issues/352) 复用既有的发言时点、人物关系与表达习惯，比较回复是否及时、有用，以及额外成本。目标耗时用于验收，不构成对模型服务和平台的承诺。
+
 ### 通用媒体与可切换识图（规划中）
 
 [Issue #272](https://github.com/posanbu/Kaguya/issues/272) 和[设计文档](../developers/media-understanding)记录已确认方向，尚未实现。图片、静态表情和动图将共用媒体证据、情境、模型请求与投递链。旧表情模块作为废稿，不作为新方案的实现或兼容基线。

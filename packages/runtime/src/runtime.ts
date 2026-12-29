@@ -53,6 +53,7 @@ import {
 } from "@kaguya/memory";
 import {
   deliveryRequestedInformationKind,
+  conversationContextCapability,
   messageAuthorizationCapability,
   inboundTextInformationKind,
 } from "@kaguya/modules";
@@ -677,6 +678,11 @@ export class KaguyaRuntime implements InformationIngress {
             "Target resolution completed",
           ),
         this.options.authorizedMessagePromptRenderer,
+        (metrics) =>
+          this.#runtimeLogger?.info(
+            { event: "runtime.conversation.prepared", ...metrics },
+            "Conversation background prepared",
+          ),
       );
       await core.start();
       this.#assertStarting();
@@ -889,10 +895,15 @@ export class KaguyaRuntime implements InformationIngress {
           value: database.memoryGraph.native,
         },
         {
-          capability: messageAuthorizationCapability,
+          capability: conversationContextCapability,
           value: Object.freeze({
             conversation: (turn: DeepReadonly<InformationAtom>) =>
               this.#messageTargets!.conversation(turn),
+          }),
+        },
+        {
+          capability: messageAuthorizationCapability,
+          value: Object.freeze({
             route: (
               turn: DeepReadonly<InformationAtom>,
               decision: DeepReadonly<InformationAtom>,
@@ -1242,6 +1253,7 @@ export class KaguyaRuntime implements InformationIngress {
   }
 
   async #submit(input: PlatformInboundMessage): Promise<InboundReceipt> {
+    const startedAt = performance.now();
     const core = required(this.#core, "information core");
     const context = await core.register(runtimeContextInformationKind, {
       occurredAt: input.occurredAt,
@@ -1252,13 +1264,15 @@ export class KaguyaRuntime implements InformationIngress {
     const receipts: PlatformDeliveryReceipt[] = [];
     this.#deliveriesByContext.set(context.informationId, receipts);
     try {
+      const contextAt = performance.now();
       const contentSegments = await ingestMediaContent(
         input,
         required(this.#database, "database").mediaSources,
         this.options.mediaResources,
         this.options.mediaInput,
       );
-      await core.register(inboundTextInformationKind, {
+      const mediaAt = performance.now();
+      const inbound = await core.register(inboundTextInformationKind, {
         occurredAt: input.occurredAt,
         source: "runtime:ingress",
         payload: {
@@ -1300,6 +1314,19 @@ export class KaguyaRuntime implements InformationIngress {
           },
         ],
       });
+      const registeredAt = performance.now();
+      this.#runtimeLogger?.info(
+        {
+          event: "runtime.ingress.registered",
+          contextInformationId: context.informationId,
+          informationId: inbound.informationId,
+          scope: input.target.kind,
+          durationMs: registeredAt - startedAt,
+          mediaMs: mediaAt - contextAt,
+          registerMs: registeredAt - mediaAt,
+        },
+        "Inbound registration completed",
+      );
       const deliveries = Object.freeze([...receipts]);
       return {
         rootInformationId: context.informationId,

@@ -48,6 +48,10 @@ const developerGuide: DefaultTheme.SidebarItem[] = [
       { text: "持续 Agent 设计原则", link: "/developers/continuous-agent" },
       { text: "外部设计参考", link: "/developers/design-references" },
       { text: "运行时架构", link: "/developers/architecture" },
+      {
+        text: "OneBot 与实时文本双工（分阶段实施）",
+        link: "/developers/onebot-duplex",
+      },
       { text: "信息模块 SDK", link: "/developers/information-modules" },
       { text: "LLM Prompt 装配与原文", link: "/developers/prompt-assembly" },
       {

@@ -368,7 +368,7 @@ describe("KaguyaRuntime", () => {
       const { runtime, database } = await createRuntime({ logger });
       await runtime.start();
 
-      await runtime.submit(webMessage("hello observable moon"));
+      const receipt = await runtime.submit(webMessage("hello observable moon"));
       await settleDeliveries(database);
       await vi.waitFor(
         () =>
@@ -418,7 +418,21 @@ describe("KaguyaRuntime", () => {
       expect(plannerSummary).toMatchObject({
         tier: "light",
         outputMode: "object",
+        promptBytes: expect.any(Number),
       });
+      const ingress = logs.find(
+        (l) => l.event === "runtime.ingress.registered",
+      );
+      expect(ingress).toMatchObject({
+        contextInformationId: receipt.rootInformationId,
+        scope: "web",
+        durationMs: expect.any(Number),
+        mediaMs: expect.any(Number),
+        registerMs: expect.any(Number),
+      });
+      expect(JSON.stringify(ingress)).not.toMatch(
+        /hello observable moon|raw-must-not|request-1|senderId|accountId|groupId|userId/,
+      );
       expect(plannerSummary).not.toHaveProperty("promptPreview");
       expect(plannerSummary).not.toHaveProperty("promptFull");
       expect(plannerSummary).not.toHaveProperty("output");
@@ -452,6 +466,9 @@ describe("KaguyaRuntime", () => {
         sensitivity: "content",
       });
       expect(requestDetail?.promptFull).toContain("hello observable moon");
+      expect(requestSummary?.promptBytes).toBe(
+        Buffer.byteLength(requestDetail?.promptFull as string, "utf8"),
+      );
       expect(requestDetail?.promptVariables).toEqual(
         expect.arrayContaining([
           expect.objectContaining({

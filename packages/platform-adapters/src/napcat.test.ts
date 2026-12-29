@@ -422,6 +422,7 @@ describe("NapCat reachable directory", () => {
       { kind: "private", userId: "2" },
     ]);
     expect(snapshot.generation).toMatch(/:1$/u);
+    expect(snapshot.selfId).toBe("1");
   });
   it("uses only consistent group counts from the existing directory response", async () => {
     const f = directoryClient();

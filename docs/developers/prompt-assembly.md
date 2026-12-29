@@ -23,7 +23,9 @@ description: 查看 Light、Heavy 与结构化输出协议的生产模板，以�
 
 冻结事实生成后，注意模块只读取元信息。允许观察时，独立 Router 调用 Light。`defer` 保留未读范围。当前 Light 任务输出 `message | wait | silent` 和结构化原因码。`message` 只附带必要的目标信息，不传话题、回复动作、焦点、语气或写作建议。Model Task 不再保存版本字段；已完成任务的请求仍保留原始 Prompt。
 
-`conversation.resolution.targets` 提供当前 adapter 的有界群名候选及本轮相关私聊。Light 可以根据简称、关键词或描述选择群，不要求输入包含完整群名。`relation=available` 表示目录候选，`status=resolved` 表示宿主核实该候选可用；两者都不证明用户意图。Light 仍须根据请求区分目标，宿主继续复核引用、出站白名单和连接代次。候选目录不包含目标群正文，也不会传给跨会话正文生成任务。
+`conversation.resolution.targets` 来自当前账号最近一次有效的本地目录观察。额外群名与相关私聊按出站白名单过滤。`resolution.status=unavailable` 表示本轮缺少可用候选依据。普通对话仍可使用当前人物和引用，明确的跨会话请求不能改发到来源。
+
+Light 可根据简称、关键词或描述选择群。`relation=available` 表示目录候选，`status=resolved` 表示快照中存在可选引用。两者都不能证明用户意图。宿主在线复核引用、名称、出站白名单与连接代次。候选目录不含目标群正文，也不会传给跨会话正文生成任务。
 
 QQ 群的 `conversation.background.currentGroup` 只在本轮可用。角色取自本轮群消息的 `sender.role`，按参与者标签关联，同一发言人以最后一次有效上报为准。群规模取自现有 `get_group_list` 回包，缺少有效人数时省略。当前群的角色和规模不进入原生历史的会话背景。可选群的 `groupSize` 随不透明引用冻结，角色、人数和群名均不授予权限。
 

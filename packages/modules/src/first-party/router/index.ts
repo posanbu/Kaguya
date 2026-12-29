@@ -53,10 +53,11 @@ import {
   lightTemplateDeclaration,
 } from "../../prompt-declarations.js";
 import { isImmediateObservation, scopeOf } from "../heartbeat/observation.js";
+import type { MessageAuthorization } from "../message-authorization.js";
 import {
-  type MessageAuthorization,
   conversationContextInformationKind,
-} from "../message-authorization.js";
+  type ConversationContextReader,
+} from "../conversation-context.js";
 import {
   compileLightPrompt,
   lightActionSchema,
@@ -158,6 +159,7 @@ export interface CreateRouterModuleOptions {
   readonly rawContextCapability: ModuleCapability<RawContextAccess>;
   readonly nativeMemoryCapability?: ModuleCapability<NativeMemoryAccess>;
   readonly messageAuthorizationCapability?: ModuleCapability<MessageAuthorization>;
+  readonly conversationContextCapability?: ModuleCapability<ConversationContextReader>;
   readonly agentIdentity: AgentIdentity;
   readonly lightTemplate: string;
   readonly lightBootstrapPolicy: string;
@@ -847,6 +849,9 @@ function createRoutingModule(
         ...(options.nativeMemoryCapability
           ? [options.nativeMemoryCapability]
           : []),
+        ...(options.conversationContextCapability
+          ? [options.conversationContextCapability]
+          : []),
         ...(options.messageAuthorizationCapability
           ? [options.messageAuthorizationCapability]
           : []),
@@ -1434,8 +1439,11 @@ function createRoutingModule(
               const authorization = options.messageAuthorizationCapability
                 ? context.use(options.messageAuthorizationCapability)
                 : undefined;
-              if (authorization?.conversation) {
-                const conversation = await authorization.conversation(turn);
+              const reader = options.conversationContextCapability
+                ? context.use(options.conversationContextCapability)
+                : authorization;
+              if (reader?.conversation) {
+                const conversation = await reader.conversation(turn);
                 selected = [
                   ...selected.filter(
                     (a) => a.kind !== conversationContextInformationKind.kind,

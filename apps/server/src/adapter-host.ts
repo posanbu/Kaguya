@@ -24,6 +24,7 @@ import {
 import { GatewayAllowlist } from "@kaguya/runtime";
 import type { GatewayAllowlistConfig } from "./config.js";
 import type { WebMessageGateway } from "./web-gateway.js";
+import { ConnectedDirectories } from "./connected-directories.js";
 
 type RuntimeTarget = InformationIngress & {
   registerTransport(registration: {
@@ -36,6 +37,11 @@ export class AdapterHost {
   private readonly adapters = new Map<string, HostedAdapter>();
   private readonly snapshots = new Map<string, AdapterSnapshot>();
   private readonly allowlist: GatewayAllowlist;
+  private readonly directories = new ConnectedDirectories(
+    (id) => this.listTargets(id),
+    (generation) => this.isCurrentGeneration(generation),
+    () => this.now(),
+  );
   private state: AdapterHostStatus["adapterHostState"] = "stopped";
   private runtime: InformationIngress | undefined;
   private reason: RuntimeUnavailableReason = "configuration_not_ready";
@@ -119,12 +125,20 @@ export class AdapterHost {
     this.reason = reason;
     this.updateIngress();
   }
-  /** 完整汇总在线目录；任一启用平台无法查询时整体失败，避免伪唯一匹配。 */
-  async listTargets(): Promise<TargetDirectorySnapshot> {
+  /** 只读指定连接已观察到的本地目录，首次查询或过期时返回未知。 */
+  peekTargets(adapterId: string) {
+    return this.directories.peekTargets(adapterId);
+  }
+
+  /** 指定连接时独立复核。管理端默认汇总全部在线目录，任一查询失败则拒绝部分结果。 */
+  async listTargets(adapterId?: string): Promise<TargetDirectorySnapshot> {
     if (this.stopping || this.paused || !this.runtime)
       throw new Error("directory-unavailable");
     const adapters = [...this.adapters.values()].filter(
-      (a) => a.enabled && a.platform !== "web",
+      (a) =>
+        a.enabled &&
+        a.platform !== "web" &&
+        (adapterId === undefined || a.adapterId === adapterId),
     );
     if (!adapters.length) throw new Error("directory-unavailable");
     const snapshots = await Promise.all(
@@ -148,10 +162,13 @@ export class AdapterHost {
           )
         )
           throw new Error("directory-unavailable");
-        return { adapterId: adapter.adapterId, ...result };
+        return { ...result, adapterId: adapter.adapterId };
       }),
     );
     return {
+      ...(adapterId !== undefined && snapshots[0]?.selfId
+        ? { selfId: snapshots[0].selfId }
+        : {}),
       generation: JSON.stringify(
         snapshots.map((s) => [s.adapterId, s.generation]),
       ),
@@ -314,6 +331,18 @@ export class AdapterHost {
       ingress: this.ingressState(),
       updatedAt: this.now().toISOString(),
     });
+    this.syncDirectory(id);
+  }
+  private syncDirectory(id: string): void {
+    const snapshot = this.snapshots.get(id)!;
+    const directory = this.adapters.get(id)?.targetDirectory;
+    this.directories.sync(
+      id,
+      snapshot.lifecycle === "running" &&
+        snapshot.connectivity === "connected" &&
+        snapshot.ingress === "ready" &&
+        !!directory?.isCurrentGeneration,
+    );
   }
   private connectionStatus(id: string, status: AdapterConnectionStatus): void {
     const previous = this.snapshots.get(id)!;
@@ -331,6 +360,7 @@ export class AdapterHost {
       ingress: this.ingressState(),
       updatedAt: this.now().toISOString(),
     });
+    this.syncDirectory(id);
     const event =
       status.connectivity === "retrying"
         ? "reconnect.scheduled"

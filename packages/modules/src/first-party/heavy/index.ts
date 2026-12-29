@@ -51,6 +51,7 @@ import {
   messageTemplateDeclarations,
 } from "../../prompt-declarations.js";
 import { createPromptTemplateRenderer } from "../../prompt-template.js";
+import type { ConversationContextReader } from "../conversation-context.js";
 import {
   messageConfirmedInformationKind,
   type MessageAuthorization,
@@ -278,6 +279,7 @@ export interface CreateHeavyModuleOptions<
   readonly nativeMemoryCapability?: ModuleCapability<NativeMemoryAccess>;
   readonly modelTaskCapability: ModuleCapability<ModelTaskCapability>;
   readonly messageAuthorizationCapability?: ModuleCapability<MessageAuthorization>;
+  readonly conversationContextCapability?: ModuleCapability<ConversationContextReader>;
   readonly modelTaskCompletedInformationKind: InformationKindDefinition<
     "core.model.task.completed",
     P
@@ -383,6 +385,9 @@ export function createHeavyModule<
           ? [dependencies.nativeMemoryCapability]
           : []),
         oneShotScheduleCapability,
+        ...(dependencies.conversationContextCapability
+          ? [dependencies.conversationContextCapability]
+          : []),
         ...(dependencies.messageAuthorizationCapability
           ? [dependencies.messageAuthorizationCapability]
           : []),
@@ -518,19 +523,17 @@ export function createHeavyModule<
               (persisted?.payload.prompt as unknown as
                 CompiledPrompt | undefined) ??
               compilePrompt(contextAtoms, persistedIntent.informationId);
-            if (
-              !authorized &&
-              !persisted &&
-              dependencies.messageAuthorizationCapability
-            ) {
-              const service = context.use(
-                dependencies.messageAuthorizationCapability,
-              );
+            if (!authorized && !persisted) {
+              const service = dependencies.conversationContextCapability
+                ? context.use(dependencies.conversationContextCapability)
+                : dependencies.messageAuthorizationCapability
+                  ? context.use(dependencies.messageAuthorizationCapability)
+                  : undefined;
               const turn = contextAtoms.find(
                 (a) =>
                   a.informationId === message.payload.turn.contextInformationId,
               );
-              if (service.conversation && turn) {
+              if (service?.conversation && turn) {
                 const conversation = await service.conversation(turn);
                 const background = JSON.stringify(
                   conversation.payload.background,
