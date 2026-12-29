@@ -18,10 +18,21 @@ export interface ReachableTarget {
 }
 export interface TargetDirectorySnapshot {
   readonly generation: string;
+  /** 单一连接核对过的登录账号。聚合管理查询可以不声明。 */
+  readonly selfId?: string;
   readonly candidates: readonly ReachableTarget[];
 }
-export interface TargetDirectory {
-  listTargets(): Promise<TargetDirectorySnapshot>;
+export interface ObservedTargetSnapshot extends TargetDirectorySnapshot {
+  readonly selfId: string;
+  readonly observedAt: string;
+}
+/** 被动背景仅能同步读本地快照。缺失和空目录具有不同含义。 */
+export interface ObservedTargetDirectory {
+  peekTargets(adapterId: string): ObservedTargetSnapshot | undefined;
+}
+export interface TargetDirectory extends Partial<ObservedTargetDirectory> {
+  /** 管理查询默认汇总全部账号。复核来自单个连接的候选时只查询该连接。 */
+  listTargets(adapterId?: string): Promise<TargetDirectorySnapshot>;
   /** 宿主在 transport 前同步拒绝查询之后的连接切换。 */
   isCurrentGeneration?(generation: string): boolean;
 }

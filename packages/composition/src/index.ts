@@ -70,6 +70,7 @@ import {
 } from "@kaguya/llm/testing";
 import {
   createAuthorizedMessagePromptRenderer,
+  conversationContextCapability,
   messageAuthorizationCapability,
   createFirstPartyModuleCatalog,
   createFirstPartyModuleActivations,
@@ -184,6 +185,7 @@ export function createMessageCatalog(
   return createFirstPartyModuleCatalog({
     rawContextCapability,
     nativeMemoryCapability,
+    conversationContextCapability,
     messageAuthorizationCapability,
     modelTaskCapability,
     modelTaskCompletedInformationKind,

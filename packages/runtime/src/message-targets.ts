@@ -12,12 +12,16 @@
  * 有序媒体确认绑定已暂存助手的完整内容段和冻结请求；宿主另行核验素材场景权限及字节，空正文只允许有效纯媒体内容。
  */
 import { randomUUID } from "node:crypto";
+import {
+  projectConversation,
+  type Candidate,
+  type FrozenRoutingTurn,
+} from "./conversation-view.js";
 import type { InformationCore } from "@kaguya/engine";
 import { defineInformationSelector } from "@kaguya/sdk";
 import {
   z,
   outboundMessageContentSchema,
-  nativeMemorySnapshotSchema,
   type CompiledPrompt,
   type DeepReadonly,
   type InformationAtom,
@@ -29,7 +33,6 @@ import {
   turnContextCompletedInformationKind,
   lightActionSchema,
   messageIntentRequestedInformationKind,
-  messageTargetSchema,
   messageIntentRequestedInformationPayloadSchema,
   targetAuthorizedInformationKind,
   messageConfirmedInformationKind,
@@ -65,31 +68,6 @@ export type AuthorizedMessagePromptRenderer = (input: {
   readonly instruction: PromptVariable;
   readonly background?: PromptVariable;
 }) => CompiledPrompt;
-interface FrozenRoutingTurn {
-  candidateInformationId: string;
-  claimInformationId: string;
-  inputs: {
-    informationId: string;
-    text: string;
-    source: MessageTarget & {
-      senderId: string;
-      replyTo?: { senderId?: string };
-      selfId?: string;
-      sender?: {
-        card?: string;
-        nickname?: string;
-        groupRole?: "owner" | "admin" | "member";
-      };
-      mentions?: ({ kind: "all" } | { kind: "user"; id: string })[];
-    };
-    identity: { status: string; personInformationId?: string };
-  }[];
-}
-interface Candidate {
-  target: ReachableTarget;
-  generation: string;
-  expires: number;
-}
 interface Approval extends Candidate {
   candidateId: InformationId;
   authorizationId: InformationId;
@@ -187,6 +165,16 @@ export class MessageTargetService implements MessageAuthorization {
       sources: string[];
     }) => void = () => {},
     private readonly renderAuthorizedPrompt?: AuthorizedMessagePromptRenderer,
+    private readonly onPrepared?: (metrics: {
+      contextInformationId: InformationId;
+      informationId: InformationId;
+      scope: string;
+      resolution: string;
+      targetCount: number;
+      readMs: number;
+      projectMs: number;
+      registerMs: number;
+    }) => void,
   ) {}
   close(): void {
     this.#closed = true;
@@ -211,7 +199,7 @@ export class MessageTargetService implements MessageAuthorization {
     for (const [id, value] of this.#approvals)
       if (value.expires <= this.now().getTime()) this.#approvals.delete(id);
   }
-  /** 同一冻结 turn 只查询一次目录；持久化投影可重放，私有引用重启后不恢复授权。 */
+  /** 同一冻结 turn 只读本地背景。持久化投影可重放，私有引用重启后不恢复授权。 */
   async conversation(
     input: DeepReadonly<InformationAtom>,
   ): Promise<DeepReadonly<InformationAtom>> {
@@ -231,6 +219,7 @@ export class MessageTargetService implements MessageAuthorization {
   private async freezeConversation(
     turn: DeepReadonly<InformationAtom>,
   ): Promise<DeepReadonly<InformationAtom>> {
+    const startedAt = performance.now();
     // 用关系读取精确 turn；不能把其他会话的背景混入当前轮。
     const frozen = await this.core.select(
       defineInformationSelector({
@@ -258,155 +247,6 @@ export class MessageTargetService implements MessageAuthorization {
     );
     if (existing) return existing;
     const situation = frozen.find((a) => a.kind === "agent.situation.frozen");
-    const memory = nativeMemorySnapshotSchema.safeParse(
-      (situation?.payload.frame as Record<string, unknown> | undefined)?.memory,
-    );
-    const bindings = memory.success ? (memory.data.people ?? []) : [];
-    const payload = turnContextCompletedInformationKind.payloadSchema.parse(
-      turn.payload,
-    ) as unknown as FrozenRoutingTurn;
-    const inputs = payload.inputs;
-    const latest = inputs.at(-1)!;
-    const source = latest.source;
-    const ownerFor = (accountId: string) => {
-      if (accountId === source.selfId) return "self:kaguya";
-      const owners = [
-        ...new Set(
-          bindings
-            .filter((p) => p.accountId === accountId)
-            .map((p) => p.ownerId),
-        ),
-      ];
-      return owners.length === 1 ? owners[0]! : null;
-    };
-
-    const texts = inputs.map((i) => i.text).join("\n");
-    type Projection = z.infer<
-      typeof conversationContextInformationKind.payloadSchema
-    >;
-    const background: Projection["background"] = {
-      scope: source.destination.kind,
-      name: source.destination.kind === "group" ? "当前群聊" : "当前会话",
-      participants: [],
-      sourceConversations: [],
-    };
-    const accounts = new Map<string, string>();
-    const roles = new Map<string, "owner" | "admin" | "member">();
-    for (const input of inputs) {
-      const key = input.source.senderId;
-      // 已冻结的本轮事件可以给出角色，同一账号以后一次明确上报为准。
-      if (
-        source.platform === "qq" &&
-        source.destination.kind === "group" &&
-        targetKey(input.source) === targetKey(source) &&
-        input.source.sender?.groupRole
-      )
-        roles.set(key, input.source.sender.groupRole);
-      if (accounts.has(key)) continue;
-      const label = `person-${accounts.size + 1}`;
-      accounts.set(key, label);
-      background.participants.push({
-        label,
-        accountId: key,
-        ownerId: input.identity.personInformationId
-          ? `person:${input.identity.personInformationId}`
-          : ownerFor(key),
-        sourceIds: inputs
-          .filter((i) => i.source.senderId === key)
-          .map((i) => i.informationId),
-        nickname: input.source.sender?.nickname ?? null,
-        card: input.source.sender?.card ?? null,
-        name: (
-          input.source.sender?.card ??
-          input.source.sender?.nickname ??
-          "未命名参与者"
-        ).slice(0, 100),
-        identityStatus: input.identity.status,
-        relation: key === source.senderId ? "speaker" : "participant",
-      });
-    }
-    if (roles.size)
-      background.currentGroup = {
-        roles: [...roles].map(([id, role]) => ({
-          label: accounts.get(id)!,
-          role,
-        })),
-      };
-    for (const input of inputs) {
-      const references = [
-        ...(input.source.mentions ?? []).flatMap((m) =>
-          m.kind === "user"
-            ? [{ accountId: m.id, role: "mentioned" as const }]
-            : [],
-        ),
-        ...(input.source.replyTo?.senderId
-          ? [
-              {
-                accountId: input.source.replyTo.senderId,
-                role: "replied-to" as const,
-              },
-            ]
-          : []),
-      ];
-      for (const reference of references) {
-        if (accounts.has(reference.accountId)) continue;
-        const label = `person-${accounts.size + 1}`;
-        accounts.set(reference.accountId, label);
-        background.participants.push({
-          label,
-          accountId: reference.accountId,
-          ownerId: ownerFor(reference.accountId),
-          sourceIds: [input.informationId],
-          nickname: null,
-          card: null,
-          name: "",
-          identityStatus: ownerFor(reference.accountId)
-            ? "complete"
-            : "unresolved",
-          relation: reference.role,
-        });
-      }
-    }
-    // Historical participants come only from this turn's persisted snapshot.
-    for (const person of memory.success ? memory.data.participants : []) {
-      const local =
-        person.platform === source.platform &&
-        person.adapterId === source.adapterId;
-      if (local && accounts.has(person.accountId)) {
-        const existing = background.participants.find(
-          (p) => p.label === accounts.get(person.accountId),
-        )!;
-        existing.sourceIds = [
-          ...new Set([...existing.sourceIds, ...person.sourceIds]),
-        ];
-        continue;
-      }
-      const label = `person-${background.participants.length + 1}`;
-      if (local) accounts.set(person.accountId, label);
-      background.participants.push({
-        label,
-        accountId: person.accountId,
-        ownerId: person.ownerId,
-        sourceIds: person.sourceIds,
-        nickname: person.nickname,
-        card: person.card,
-        name: person.card ?? person.nickname ?? person.accountId,
-        identityStatus: person.ownerId ? "complete" : "unresolved",
-        relation: person.relation,
-      });
-    }
-    const historicalSources = new Map<
-      string,
-      { target: MessageTarget; informationIds: string[] }
-    >();
-    historicalSources.set(targetKey(source), {
-      target: {
-        adapterId: source.adapterId,
-        platform: source.platform,
-        destination: source.destination,
-      },
-      informationIds: inputs.map((input) => input.informationId),
-    });
     const historicalIds = Array.isArray(
       situation?.payload.historyInformationIds,
     )
@@ -414,155 +254,22 @@ export class MessageTargetService implements MessageAuthorization {
           (id): id is string => typeof id === "string",
         )
       : [];
-    for (const atom of await this.core.getMany(historicalIds)) {
-      const candidate = messageTargetSchema.safeParse(atom.payload.target);
-      if (!candidate.success) continue;
-      const key = targetKey(candidate.data);
-      const entry = historicalSources.get(key) ?? {
-        target: candidate.data,
-        informationIds: [],
-      };
-      entry.informationIds.push(atom.informationId);
-      historicalSources.set(key, entry);
-    }
-    const historicalEntries = [...historicalSources.values()];
-    background.sourceConversations = historicalEntries.map((entry) => ({
-      sourceInformationIds: entry.informationIds,
-      name: null,
-      verifiedAt: null,
-    }));
-    const resolution: Projection["resolution"] = {
-      status: "unavailable",
-      targets: [],
-    };
-    const routes = new Map<string, Candidate>();
-    if (!this.#closed && this.directory && this.#routeCandidates.size < 1000) {
-      try {
-        const snapshot = await this.directory.listTargets();
-        for (const [
-          index,
-          historical,
-        ] of background.sourceConversations.entries()) {
-          const matches = snapshot.candidates.filter(
-            (c) => targetKey(c) === targetKey(historicalEntries[index]!.target),
-          );
-          const names = [
-            ...new Set(matches.map((c) => c.name).filter(Boolean)),
-          ];
-          if (names.length === 1) {
-            historical.name = names[0]!;
-            historical.verifiedAt = this.now().toISOString();
-          }
-        }
-        const unique = [
-          ...new Map(
-            snapshot.candidates
-              .filter(
-                (c) =>
-                  c.adapterId === source.adapterId &&
-                  c.platform === source.platform &&
-                  c.destination.kind !== "web",
-              )
-              .map((c) => [targetKey(c), c]),
-          ).values(),
-        ];
-        resolution.status = "available";
-        const names = new Map<string, number>();
-        for (const c of unique) {
-          const key = JSON.stringify([c.destination.kind, c.name]);
-          names.set(key, (names.get(key) ?? 0) + 1);
-        }
-        const mentioned = new Set(
-          inputs.flatMap((i) =>
-            (i.source.mentions ?? [])
-              .filter((m) => m.kind === "user")
-              .map((m) => (m.kind === "user" ? m.id : "")),
-          ),
-        );
-        for (const c of unique) {
-          if (c.destination.kind === "web") continue;
-          const current = targetKey(c) === targetKey(source);
-          const speaker =
-            c.destination.kind === "private" &&
-            c.destination.userId === source.senderId;
-          const byMention =
-            c.destination.kind === "private" &&
-            mentioned.has(c.destination.userId);
-          if (
-            c.destination.kind !== "group" &&
-            !current &&
-            !speaker &&
-            !byMention &&
-            !(c.name.length > 0 && texts.includes(c.name))
-          )
-            continue;
-          if (resolution.targets.length >= 100) {
-            resolution.status = "unavailable";
-            resolution.targets = [];
-            routes.clear();
-            break;
-          }
-          if (current) {
-            background.name = c.name.slice(0, 100);
-            if (c.destination.kind === "group" && c.groupSize)
-              background.currentGroup = {
-                roles: background.currentGroup?.roles ?? [],
-                size: c.groupSize,
-              };
-          }
-          const name = c.name.slice(0, 100);
-          if (byMention && c.destination.kind === "private") {
-            const accountId = c.destination.userId;
-            const person = background.participants.find(
-              (p) => p.accountId === accountId,
-            );
-            if (person && !person.name) person.name = name;
-          }
-          const status = !this.allowlist.allowsDestination(
-            c.platform,
-            c.destination,
-          )
-            ? "unauthorized"
-            : speaker && latest.identity.status !== "complete"
-              ? "unrecognized"
-              : !current &&
-                  !speaker &&
-                  !byMention &&
-                  names.get(JSON.stringify([c.destination.kind, c.name]))! > 1
-                ? "ambiguous"
-                : "resolved";
-          const reference = randomUUID();
-          resolution.targets.push({
-            kind: c.destination.kind,
-            name,
-            ...(status === "resolved" &&
-            c.destination.kind === "group" &&
-            c.groupSize
-              ? { groupSize: c.groupSize }
-              : {}),
-            relation: current
-              ? "current"
-              : speaker
-                ? "speaker"
-                : byMention || (c.name.length > 0 && texts.includes(c.name))
-                  ? "mentioned"
-                  : "available",
-            status,
-            reference: status === "resolved" ? reference : null,
-          });
-          if (status === "resolved")
-            routes.set(reference, {
-              target: c,
-              generation: snapshot.generation,
-              expires: this.now().getTime() + 300000,
-            });
-        }
-      } catch {
-        resolution.status = "unavailable";
-        resolution.targets = [];
-        routes.clear();
-      }
-    }
+    const history = await this.core.getMany(historicalIds);
+    const payload = turnContextCompletedInformationKind.payloadSchema.parse(
+      turn.payload,
+    ) as unknown as FrozenRoutingTurn;
+    const readAt = performance.now();
+    const { background, resolution, routes } = projectConversation(
+      payload,
+      situation,
+      history,
+      !this.#closed && this.#routeCandidates.size < 1000
+        ? this.directory
+        : undefined,
+      this.allowlist,
+      this.now(),
+    );
+    const projectedAt = performance.now();
     const atom = await this.core.registerOnce(
       "runtime.conversation.v1",
       turn.informationId,
@@ -577,7 +284,18 @@ export class MessageTargetService implements MessageAuthorization {
         ),
       },
     );
-    this.#routeCandidates.set(turn.informationId, routes);
+    if (!this.#closed && routes.size)
+      this.#routeCandidates.set(turn.informationId, routes);
+    this.onPrepared?.({
+      contextInformationId: contextId(turn),
+      informationId: atom.informationId,
+      scope: background.scope,
+      resolution: resolution.status,
+      targetCount: resolution.targets.length,
+      readMs: readAt - startedAt,
+      projectMs: projectedAt - readAt,
+      registerMs: performance.now() - projectedAt,
+    });
     return atom;
   }
   /** 只接受账本内获胜决策；原 claim 统一去重和结束来源 turn，无需管理端确认。 */
@@ -822,13 +540,36 @@ export class MessageTargetService implements MessageAuthorization {
         ).length > 0
       )
         return false;
-      const snapshot = await this.directory.listTargets();
+      const snapshot = await this.directory.listTargets(
+        candidate.observedSelfId ? candidate.target.adapterId : undefined,
+      );
+      const { target, matchedName } = candidate;
+      const key = targetKey(target);
+      // 名称与目标仍须一一对应。拒绝同名不同目标，也拒绝同一目标出现两个名称。
+      if (
+        matchedName !== undefined &&
+        snapshot.candidates.some(
+          (c) =>
+            c.adapterId === target.adapterId &&
+            c.platform === target.platform &&
+            c.destination.kind === target.destination.kind &&
+            (targetKey(c) === key
+              ? c.name !== matchedName
+              : c.name.slice(0, 100) === matchedName.slice(0, 100)),
+        )
+      )
+        return false;
       return (
         !this.#closed &&
         candidate.expires > this.now().getTime() &&
+        this.allowlist.allowsDestination(target.platform, target.destination) &&
+        (!candidate.observedSelfId ||
+          snapshot.selfId === candidate.observedSelfId) &&
         snapshot.generation === candidate.generation &&
         snapshot.candidates.some(
-          (c) => targetKey(c) === targetKey(candidate.target),
+          (c) =>
+            targetKey(c) === key &&
+            (matchedName === undefined || c.name === matchedName),
         )
       );
     } catch {
@@ -1239,6 +980,10 @@ export class MessageTargetService implements MessageAuthorization {
       !this.#closed &&
       (!approval ||
         (approval.expires > this.now().getTime() &&
+          this.allowlist.allowsDestination(
+            approval.target.platform,
+            approval.target.destination,
+          ) &&
           (this.directory?.isCurrentGeneration?.(approval.generation) ?? true)))
     );
   }

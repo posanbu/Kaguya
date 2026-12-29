@@ -132,10 +132,16 @@ async function input(application: ConfigurationApplication) {
 
 it("keeps unrelated pending module edits pending after a targeted feature switch", async () => {
   const f = fixture();
+  const initial = f.application.appliedRevision;
   f.changeModule();
   f.changeFeature();
+  expect(f.application.appliedRevision).toBe(initial);
   f.application.markModulesApplied(f.savedModules(), ["memory.native"]);
-  expect(await f.application.status()).toMatchObject({ state: "pending" });
+  const status = await f.application.status();
+  expect(status.state).toBe("pending");
+  expect(f.application.appliedRevision).toBe(status.appliedRevision);
+  expect(f.application.appliedRevision).not.toBe(status.selectedRevision);
+  expect(f.application.appliedRevision).not.toBe(initial);
 });
 
 it("distinguishes saved and active versions and applies each snapshot only once", async () => {
@@ -143,11 +149,13 @@ it("distinguishes saved and active versions and applies each snapshot only once"
   const initial = await f.application.status();
   f.edit();
   const saved = await input(f.application);
+  expect(f.application.appliedRevision).toBe(initial.appliedRevision);
   expect(await f.application.status()).toMatchObject({
     state: "pending",
     appliedRevision: initial.appliedRevision,
   });
   const result = await f.application.apply(saved);
+  expect(f.application.appliedRevision).toBe(saved.revision);
   expect(result).toMatchObject({
     status: "applied",
     application: { state: "ready", appliedRevision: saved.revision },
@@ -219,6 +227,7 @@ it("restores the previous snapshot after failed activation without changing the 
     },
   });
   expect(f.start.mock.calls[1]![0]).toEqual(f.initial);
+  expect(f.application.appliedRevision).toBe(initial.appliedRevision);
   expect(f.applied).not.toHaveBeenCalled();
   expect((await f.application.apply(requested)).status).toBe("applied");
 });
@@ -292,6 +301,7 @@ it("waits for an ongoing application before completing shutdown and rejects furt
   });
   const applying = f.application.apply(requested);
   await entered.promise;
+  expect(f.application.appliedRevision).toBeNull();
   let closed = false;
   const closing = f.application.beginShutdown().then(() => {
     closed = true;

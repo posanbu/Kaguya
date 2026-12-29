@@ -40,6 +40,10 @@ persona 只定义 Agent 自身身份与性格。人物、关系、会话历史�
 
 `src/prompt-declarations.ts` 集中声明模板归属、变量和组成关系，Node composition root 通过 `@kaguya/modules/prompt-templates/node` 读取并校验。模板在模块构造时编译，运行时复用；主入口不导出 Node loader，保持模块渲染边界为纯函数。跨会话授权正文由 composition 注入 Runtime 的渲染器生成，Runtime 只提供冻结说明与背景及其来源引用，不读取模板文件。
 
+## 会话背景
+
+`conversationContextCapability` 提供独立的冻结背景读取入口。普通接话只读当前输入和本地观察，跨会话路由仍要通过 `messageAuthorizationCapability` 校验。候选引用和群内身份均不授予发送权限。详见[宿主边界](../../docs/developers/architecture.md#跨会话目标授权)。
+
 ## 空上下文与来源约束
 
 第一次收到消息时，Identity 可以建立账号和会话实体，但这只解决稳定寻址，并不证明机器人认识这个人。Light 与 Heavy 的 `context_bootstrap` 变量根据冻结 turn 以及本阶段实际可见的历史、记忆计算：两者都没有时为 `bootstrap`，存在部分上下文时为 `contextual`。这描述的是本轮信息可用性，不能据此声称整个数据库为空、过去从未见面或所有参与者都是熟人。Heavy 统计经过字符预算裁剪后真正展示的条目，因此它与 Light 的计数可能不同。

@@ -472,6 +472,7 @@ export const modelTaskRequestedInformationKind = defineInformationKind({
       modelId: payload.resolvedModel.modelId,
       outputMode: payload.outputMode,
       promptCharacters: Array.from(payload.prompt.text).length,
+      promptBytes: Buffer.byteLength(payload.prompt.text, "utf8"),
       promptVariableCount: payload.prompt.variables.length,
       ...(payload.taskId === "agent.light.decide"
         ? {}

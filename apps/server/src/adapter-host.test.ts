@@ -11,6 +11,7 @@ import {
   type HostedAdapter,
   type AdapterConnectionStatus,
   type PlatformInboundMessage,
+  type TargetDirectorySnapshot,
 } from "@kaguya/platform-adapters";
 import { afterEach, expect, it, vi } from "vitest";
 import { AdapterHost } from "./adapter-host.js";
@@ -95,6 +96,149 @@ it("starts independently, isolates failures and disabled/invalid adapters, sorts
   expect(host.status().adapters[0]?.lifecycle).toBe("disabled");
   await host.stop();
 });
+it("独立预热各连接的本地目录，未返回的其他账号不阻塞读取和在线复核", async () => {
+  const { host } = fixture();
+  const pending = Promise.withResolvers<never>();
+  const snapshot = {
+    generation: "open:bot",
+    selfId: "bot",
+    candidates: [
+      {
+        adapterId: "qq",
+        platform: "qq",
+        destination: { kind: "group" as const, groupId: "1" },
+        name: "本群",
+      },
+    ],
+  };
+  const lookup = vi.fn(async () => snapshot);
+  for (const id of ["slow", "qq"])
+    host.register(
+      adapter(id, {
+        start: async (report) => report({ connectivity: "connected" }),
+        targetDirectory: {
+          listTargets: id === "qq" ? lookup : () => pending.promise,
+          isCurrentGeneration: (generation) =>
+            generation === snapshot.generation,
+        },
+      }),
+    );
+  host.finalizeRuntime({ submit: vi.fn() });
+  try {
+    await host.start();
+    expect(lookup).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(host.peekTargets("qq")).toBeDefined());
+    const observed = host.peekTargets("qq")!;
+    expect(observed).toMatchObject({
+      candidates: snapshot.candidates,
+      selfId: "bot",
+      observedAt: expect.any(String),
+    });
+    expect(host.peekTargets("slow")).toBeUndefined();
+    expect(host.isCurrentGeneration(observed.generation)).toBe(true);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(await host.listTargets("qq")).toMatchObject({
+      generation: observed.generation,
+      candidates: snapshot.candidates,
+    });
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally {
+    await host.stop();
+    pending.reject(new Error("test-stop"));
+    await pending.promise.catch(() => {});
+  }
+  expect(host.peekTargets("qq")).toBeUndefined();
+});
+it("刷新挂起时旧目录最多可读五分钟，不因读操作重复查询，停止后忽略迟到响应", async () => {
+  vi.useFakeTimers();
+  const { host } = fixture();
+  const delayed = Promise.withResolvers<TargetDirectorySnapshot>();
+  const snapshot = { generation: "open", selfId: "bot", candidates: [] };
+  const listTargets = vi
+    .fn(() => delayed.promise)
+    .mockResolvedValueOnce(snapshot);
+  host.register(
+    adapter("qq", {
+      start: async (report) => report({ connectivity: "connected" }),
+      targetDirectory: { listTargets, isCurrentGeneration: () => true },
+    }),
+  );
+  host.finalizeRuntime({ submit: vi.fn() });
+  try {
+    await host.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = host.peekTargets("qq");
+    expect(initial?.selfId).toBe("bot");
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(listTargets).toHaveBeenCalledTimes(2);
+    expect(host.peekTargets("qq")).toEqual(initial);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.peekTargets("qq")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(listTargets).toHaveBeenCalledTimes(2);
+    await host.stop();
+    delayed.resolve(snapshot);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(host.peekTargets("qq")).toBeUndefined();
+    expect(listTargets).toHaveBeenCalledTimes(2);
+  } finally {
+    await host.stop();
+    vi.useRealTimers();
+  }
+});
+it("重连会使迟到结果失效，暂停与停止清空快照，失败的刷新不会被当成空目录", async () => {
+  vi.useFakeTimers();
+  const { host } = fixture();
+  const delayed = Promise.withResolvers<TargetDirectorySnapshot>();
+  const fresh = { generation: "new", selfId: "new-bot", candidates: [] };
+  let report!: (state: AdapterConnectionStatus) => void;
+  const listTargets = vi
+    .fn(async (): Promise<TargetDirectorySnapshot> => fresh)
+    .mockImplementationOnce(() => delayed.promise);
+  host.register(
+    adapter("qq", {
+      start: async (notify) => {
+        report = notify;
+        notify({ connectivity: "connected" });
+      },
+      targetDirectory: { listTargets, isCurrentGeneration: () => true },
+    }),
+  );
+  host.finalizeRuntime({ submit: vi.fn() });
+  try {
+    await host.start();
+    expect(host.peekTargets("qq")).toBeUndefined();
+    report({ connectivity: "disconnected" });
+    report({ connectivity: "connected" });
+    await vi.advanceTimersByTimeAsync(0);
+    const view = host.peekTargets("qq");
+    expect(view).toMatchObject({ selfId: "new-bot", candidates: [] });
+    delayed.resolve({ generation: "old", selfId: "old-bot", candidates: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.peekTargets("qq")).toEqual(view);
+    listTargets.mockRejectedValueOnce(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(listTargets).toHaveBeenCalledTimes(3);
+    expect(host.peekTargets("qq")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(host.peekTargets("qq")?.selfId).toBe("new-bot");
+    host.pauseIngress();
+    expect(host.peekTargets("qq")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(500_000);
+    expect(listTargets).toHaveBeenCalledTimes(4);
+    host.resumeIngress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.peekTargets("qq")?.selfId).toBe("new-bot");
+    await host.stop();
+    await vi.advanceTimersByTimeAsync(500_000);
+    expect(listTargets).toHaveBeenCalledTimes(5);
+    expect(host.peekTargets("qq")).toBeUndefined();
+  } finally {
+    await host.stop();
+    vi.useRealTimers();
+  }
+});
+
 it("updates connection snapshots before logging and clears stale retry fields", async () => {
   const { host, logs } = fixture();
   let report: (status: AdapterConnectionStatus) => void = () => {};

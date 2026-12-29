@@ -68,7 +68,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
   readonly #key = randomBytes(32);
   readonly #initial: ConfigurationSnapshot;
   #selected: ConfigurationSnapshot;
-  #active: ConfigurationSnapshot | undefined;
+  #active: { snapshot: ConfigurationSnapshot; revision: string } | undefined;
   #busy = false;
   #stopping = false;
   #unsafe = false;
@@ -76,7 +76,14 @@ export class ConfigurationApplication implements ConfigurationApplicationService
   constructor(private readonly options: Options) {
     this.#initial = structuredClone(options.initial);
     this.#selected = this.#initial;
-    this.#active = options.initiallyReady ? this.#initial : undefined;
+    if (options.initiallyReady) this.activate(this.#initial);
+  }
+  /** 入站只读已发布的版本，不读配置文件，不等待写锁，也不重新计算摘要。 */
+  get appliedRevision(): string | null {
+    return this.#active?.revision ?? null;
+  }
+  private activate(snapshot: ConfigurationSnapshot): void {
+    this.#active = { snapshot, revision: this.revision(snapshot) };
   }
   private revision(snapshot: ConfigurationSnapshot): string {
     return createHmac("sha256", this.#key)
@@ -85,7 +92,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
   }
   private snapshotStatus(): ConfigurationApplicationStatus {
     const selectedRevision = this.revision(this.#selected);
-    const appliedRevision = this.#active ? this.revision(this.#active) : null;
+    const appliedRevision = this.appliedRevision;
     return {
       state: this.#busy
         ? "applying"
@@ -96,7 +103,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
             : "pending",
       selectedProfileId: this.#selected.profile.id,
       selectedRevision,
-      appliedProfileId: this.#active?.profile.id ?? null,
+      appliedProfileId: this.#active?.snapshot.profile.id ?? null,
       appliedRevision,
     };
   }
@@ -116,12 +123,13 @@ export class ConfigurationApplication implements ConfigurationApplicationService
         .filter((config) => definitionIds.includes(config.definitionId))
         .map((config) => [config.instanceId, config]),
     );
-    this.#active = {
-      ...this.#active,
-      moduleConfigs: this.#active.moduleConfigs.map((config) =>
+    const { snapshot } = this.#active;
+    this.activate({
+      ...snapshot,
+      moduleConfigs: snapshot.moduleConfigs.map((config) =>
         structuredClone(selected.get(config.instanceId) ?? config),
       ),
-    };
+    });
   }
   async status(): Promise<ConfigurationApplicationStatus> {
     if (this.#busy) return this.snapshotStatus();
@@ -183,7 +191,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
     } catch {
       return this.result("failed", { errorCode: "invalid_configuration" });
     }
-    if (this.#active && this.revision(this.#active) === input.revision) {
+    if (this.#active?.revision === input.revision) {
       this.options.applied();
       return this.result("applied");
     }
@@ -197,7 +205,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
     }
     try {
       await this.options.start(next);
-      this.#active = next;
+      this.activate(next);
       this.options.applied();
       return this.result("applied");
     } catch (error) {
@@ -207,7 +215,7 @@ export class ConfigurationApplication implements ConfigurationApplicationService
       }
       if (previous) {
         try {
-          await this.options.start(previous);
+          await this.options.start(previous.snapshot);
           this.#active = previous;
         } catch (rollbackError) {
           this.#unsafe = rollbackError instanceof ConfigurationCleanupError;

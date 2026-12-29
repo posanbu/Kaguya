@@ -53,6 +53,7 @@ import {
 } from "@kaguya/memory";
 import {
   deliveryRequestedInformationKind,
+  conversationContextCapability,
   messageAuthorizationCapability,
   inboundTextInformationKind,
 } from "@kaguya/modules";
@@ -200,6 +201,8 @@ type KaguyaRuntimeBaseOptions = {
   /** 每个关闭阶段等待未完成工作的上限，默认 5000 毫秒。 */
   readonly drainTimeoutMs?: number;
   readonly logger?: KaguyaLogger;
+  /** 只读宿主已生效的 64 位十六进制版本标识。切换期间无法确认时返回 null。 */
+  readonly readAppliedRevision?: () => string | null;
   readonly now?: () => Date;
   readonly informationIdGenerator?: InformationIdGenerator;
   readonly kindRegistry?: InformationKindRegistry;
@@ -677,6 +680,11 @@ export class KaguyaRuntime implements InformationIngress {
             "Target resolution completed",
           ),
         this.options.authorizedMessagePromptRenderer,
+        (metrics) =>
+          this.#runtimeLogger?.info(
+            { event: "runtime.conversation.prepared", ...metrics },
+            "Conversation background prepared",
+          ),
       );
       await core.start();
       this.#assertStarting();
@@ -889,10 +897,15 @@ export class KaguyaRuntime implements InformationIngress {
           value: database.memoryGraph.native,
         },
         {
-          capability: messageAuthorizationCapability,
+          capability: conversationContextCapability,
           value: Object.freeze({
             conversation: (turn: DeepReadonly<InformationAtom>) =>
               this.#messageTargets!.conversation(turn),
+          }),
+        },
+        {
+          capability: messageAuthorizationCapability,
+          value: Object.freeze({
             route: (
               turn: DeepReadonly<InformationAtom>,
               decision: DeepReadonly<InformationAtom>,
@@ -1241,7 +1254,22 @@ export class KaguyaRuntime implements InformationIngress {
     return logger;
   }
 
+  #readAppliedRevision(): string | null {
+    if (!this.#runtimeLogger) return null;
+    try {
+      const revision = this.options.readAppliedRevision?.();
+      return typeof revision === "string" && /^[a-f0-9]{64}$/u.test(revision)
+        ? revision
+        : null;
+    } catch {
+      // 诊断提供方异常不能阻断入站，也不能把错误内容写入日志。
+      return null;
+    }
+  }
+
   async #submit(input: PlatformInboundMessage): Promise<InboundReceipt> {
+    const startedAt = performance.now();
+    const appliedRevision = this.#readAppliedRevision();
     const core = required(this.#core, "information core");
     const context = await core.register(runtimeContextInformationKind, {
       occurredAt: input.occurredAt,
@@ -1252,13 +1280,15 @@ export class KaguyaRuntime implements InformationIngress {
     const receipts: PlatformDeliveryReceipt[] = [];
     this.#deliveriesByContext.set(context.informationId, receipts);
     try {
+      const contextAt = performance.now();
       const contentSegments = await ingestMediaContent(
         input,
         required(this.#database, "database").mediaSources,
         this.options.mediaResources,
         this.options.mediaInput,
       );
-      await core.register(inboundTextInformationKind, {
+      const mediaAt = performance.now();
+      const inbound = await core.register(inboundTextInformationKind, {
         occurredAt: input.occurredAt,
         source: "runtime:ingress",
         payload: {
@@ -1300,6 +1330,20 @@ export class KaguyaRuntime implements InformationIngress {
           },
         ],
       });
+      const registeredAt = performance.now();
+      this.#runtimeLogger?.info(
+        {
+          event: "runtime.ingress.registered",
+          appliedRevision,
+          contextInformationId: context.informationId,
+          informationId: inbound.informationId,
+          scope: input.target.kind,
+          durationMs: registeredAt - startedAt,
+          mediaMs: mediaAt - contextAt,
+          registerMs: registeredAt - mediaAt,
+        },
+        "Inbound registration completed",
+      );
       const deliveries = Object.freeze([...receipts]);
       return {
         rootInformationId: context.informationId,

@@ -6,14 +6,6 @@
  * 覆盖双投影的范围隔离、私聊用简称/描述选择群、目录边界、歧义与撤销后的失败关闭；
  * Light 仅获得同 adapter 群名候选与相关私聊，Heavy 不接收候选目录；所有账号、正文和凭据均为合成数据。
  */
-/**
- * 功能概述：以正式 Composition、Runtime、PGlite 和受控 HTTP provider 验证自然语言跨会话链路。
- * fixture 仅替换模型响应、在线目录与 transport，仍执行身份识别、Light、Heavy、授权和 durable 去重。
- * projection 只提取模板中人物/会话上下文的单行 JSON，避免把 Provider 追加的 Schema 提示当成业务数据；
- * choose 从该投影读取已解析的不透明目标引用，仍由正式授权服务执行范围和投递校验；授权正文模板保留背景和发送说明的原始账本来源。
- * 覆盖双投影的范围隔离、私聊用简称/描述选择群、目录边界、歧义与撤销后的失败关闭；
- * Light 仅获得同 adapter 群名候选与相关私聊，Heavy 不接收候选目录；所有账号、正文和凭据均为合成数据。
- */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   createMessageComposition,
@@ -49,6 +41,7 @@ async function fixture(
     memory?: boolean;
     groupLight?: boolean;
     unavailable?: boolean;
+    beforeOnlineLookup?: (adapterId?: string) => Promise<void>;
     duplicate?: boolean;
     composer?: () => void;
   } = {},
@@ -197,10 +190,20 @@ async function fixture(
       ...composition,
       outboundAllowlist: policy,
       targetDirectory: {
-        listTargets: async () => {
+        peekTargets: () =>
+          options.unavailable
+            ? undefined
+            : {
+                generation,
+                selfId: "bot",
+                observedAt: new Date(now).toISOString(),
+                candidates,
+              },
+        listTargets: async (adapterId) => {
+          await options.beforeOnlineLookup?.(adapterId);
           if (options.unavailable)
             throw new Error("synthetic-directory-failure");
-          return { generation, candidates };
+          return { generation, selfId: "bot", candidates };
         },
         isCurrentGeneration: (value) => value === generation,
       },
@@ -737,27 +740,19 @@ it.each(["允许", "撤销"])(
   sequentialWaitTestTimeoutMs,
 );
 
-it("群名推断不能绕过出站白名单", async () => {
+it("候选在容量检查前按权限过滤，额外群名不进入冻结背景或提示词", async () => {
   const f = await fixture([
-    (request: Record<string, any>) => {
-      const target = projection(request).resolution.targets.find(
-        (t: any) => t.name === "协作群",
-      );
-      expect(target).toMatchObject({
-        relation: "available",
-        status: "unauthorized",
-        reference: null,
-      });
-      expect(target).not.toHaveProperty("groupSize");
-      return {
-        ...speak,
-        target: { kind: "unresolved", reason: "unauthorized" },
-      };
-    },
+    { ...speak, target: { kind: "unresolved", reason: "unauthorized" } },
   ]);
   vi.spyOn(f.policy, "allowsDestination").mockImplementation(
     (_platform, destination) => destination.kind === "private",
   );
+  for (let i = 0; i < 101; ++i)
+    f.candidates.push({
+      ...f.candidates[1]!,
+      name: "隐藏目录",
+      destination: { kind: "group", groupId: "deny-" + i },
+    });
   await f.submit(
     f.message("denied-private-request", {
       text: "去合作的群问一下会议时间",
@@ -768,6 +763,19 @@ it("群名推断不能绕过出站白名单", async () => {
   await f.settle();
   expect(f.delivered).not.toHaveBeenCalled();
   expect(f.requests).toHaveLength(1);
+  expect(projection(f.requests[0]!).resolution).toMatchObject({
+    status: "available",
+    targets: [{ kind: "private", status: "resolved" }],
+  });
+  const frozen = (await f.atoms()).find(
+    (a) => a.kind === "agent.router.conversation.context.frozen",
+  );
+  expect(frozen).toBeDefined();
+  for (const value of [frozen!.payload, f.requests[0]]) {
+    expect(JSON.stringify(value)).not.toMatch(
+      /协作群|当前研究群|无关会话|隐藏目录/u,
+    );
+  }
   expect(
     (await f.atoms()).find((a) => a.kind === "agent.router.turn.failed")
       ?.payload.reason,
@@ -862,6 +870,26 @@ it("无法解析目标时关闭且不回退当前群", async () => {
   ).toBe(`target-${reason}`);
   expect(f.requests).toHaveLength(1);
 });
+it("隐藏的同名群不会使可见群变成唯一匹配", async () => {
+  const f = await fixture(
+    [{ ...speak, target: { kind: "unresolved", reason: "ambiguous" } }],
+    { duplicate: true },
+  );
+  vi.spyOn(f.policy, "allowsDestination").mockImplementation(
+    (_platform, target) =>
+      target.kind !== "group" || target.groupId !== "duplicate-group",
+  );
+  await f.submit(f.message());
+  await f.settle();
+  expect(
+    projection(f.requests[0]!).resolution.targets.filter(
+      (target: { name: string }) => target.name === "协作群",
+    ),
+  ).toEqual([
+    expect.objectContaining({ status: "ambiguous", reference: null }),
+  ]);
+  expect(f.delivered).not.toHaveBeenCalled();
+});
 it("同名群不暴露可选择引用", async () => {
   const f = await fixture(
     [
@@ -887,10 +915,87 @@ it("同名群不暴露可选择引用", async () => {
   await f.settle();
   expect(f.delivered).not.toHaveBeenCalled();
 });
+it("在线目录悬挂时普通接话不等查询，角色、称呼与引用仍可读", async () => {
+  const hold = Promise.withResolvers<void>();
+  const online = vi.fn(() => hold.promise);
+  const f = await fixture([speak], {
+    beforeOnlineLookup: online,
+    unavailable: true,
+  });
+  try {
+    await f.submit(
+      f.message("same-group", {
+        text: "今天下午有空吗",
+        sender: {
+          userId: "speaker-account",
+          nickname: "小明",
+          card: "组长",
+          groupRole: "admin",
+        },
+        replyTo: {
+          platformMessageId: "earlier",
+          senderId: "colleague-account",
+        },
+      }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(
+          online.mock.calls.length + f.delivered.mock.calls.length,
+        ).toBeGreaterThan(0);
+      },
+      { timeout: 8000 },
+    );
+    expect(online).not.toHaveBeenCalled();
+    await f.settle();
+    const { background, resolution } = projection(f.requests[0]!);
+    expect(resolution).toEqual({ status: "unavailable", targets: [] });
+    expect(background.currentGroup.roles).toEqual([
+      { label: "person-1", role: "admin" },
+    ]);
+    expect(background.participants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "组长",
+          relation: "speaker",
+          identityStatus: "complete",
+        }),
+        expect.objectContaining({ relation: "replied-to" }),
+      ]),
+    );
+    expect(f.delivered.mock.calls.map(([target]) => target)).toEqual([
+      { kind: "group", groupId: "source-group" },
+    ]);
+    expect(online).not.toHaveBeenCalled();
+  } finally {
+    hold.resolve();
+  }
+});
+it("登录账号不匹配时隐藏目录，保持本地会话可用", async () => {
+  const online = vi.fn(async () => {});
+  const f = await fixture([speak], { beforeOnlineLookup: online });
+  await f.submit(
+    f.message("different-account", {
+      selfId: "other-bot",
+      mentions: [{ kind: "user", id: "other-bot" }],
+      text: "今天下午有空吗",
+    }),
+  );
+  await f.settle();
+  const view = projection(f.requests[0]!);
+  expect(view.resolution).toEqual({ status: "unavailable", targets: [] });
+  expect(view.background.name).toBe("当前群聊");
+  expect(JSON.stringify(view)).not.toMatch(/当前研究群|协作群|无关会话/);
+  expect(online).not.toHaveBeenCalled();
+  expect(f.delivered).toHaveBeenCalledOnce();
+});
 it("目录不可用仍为普通对话提供本轮人物背景", async () => {
   const f = await fixture([speak], { unavailable: true });
   await f.submit(f.message());
   await f.settle();
+  expect(JSON.stringify(f.requests[0]!.messages)).toContain(
+    "resolution.status=unavailable",
+  );
   expect(projection(f.requests[0]!).resolution).toEqual({
     status: "unavailable",
     targets: [],
@@ -900,30 +1005,53 @@ it("目录不可用仍为普通对话提供本轮人物背景", async () => {
   ).toContain("小明");
   expect(f.delivered).toHaveBeenCalledTimes(1);
 });
-it.each(["撤销白名单", "移除目标", "重连"])(
-  "正文生成期间%s，最终校验禁止投递",
-  async (mode) => {
-    let invalidate = () => {};
-    const f = await fixture([choose("group", "mentioned")], {
-      composer: () => invalidate(),
-    });
-    invalidate = () => {
-      if (mode === "撤销白名单")
-        vi.spyOn(f.policy, "allowsDestination").mockReturnValue(false);
-      else if (mode === "移除目标") f.candidates.splice(1, 1);
-      else f.reconnect();
-    };
-    await f.submit(f.message());
-    await f.settle();
-    expect(f.delivered).not.toHaveBeenCalled();
-    expect(
-      (await f.atoms()).some((a) => a.kind === "core.delivery.failed"),
-    ).toBe(true);
-    expect(
-      (await f.atoms()).some((a) => a.kind === "agent.router.turn.failed"),
-    ).toBe(true);
-  },
-);
+it.each([
+  "撤销白名单",
+  "移除目标",
+  "重连",
+  "原群改名",
+  "新增同名群",
+  "同一群名冲突",
+])("正文生成期间%s，最终校验禁止投递", async (mode) => {
+  let invalidate = () => {};
+  const f = await fixture([choose("group", "mentioned")], {
+    composer: () => invalidate(),
+  });
+  invalidate = () => {
+    if (mode === "撤销白名单")
+      vi.spyOn(f.policy, "allowsDestination").mockReturnValue(false);
+    else if (mode === "移除目标") f.candidates.splice(1, 1);
+    else if (mode === "原群改名") f.candidates[1]!.name = "会话已更名";
+    else if (mode === "新增同名群")
+      f.candidates[4]!.name = f.candidates[1]!.name;
+    else if (mode === "同一群名冲突")
+      f.candidates.push({ ...f.candidates[1]!, name: "另一份目录名称" });
+    else f.reconnect();
+  };
+  await f.submit(f.message());
+  await f.settle();
+  expect(f.delivered).not.toHaveBeenCalled();
+  expect((await f.atoms()).some((a) => a.kind === "core.delivery.failed")).toBe(
+    true,
+  );
+  expect(
+    (await f.atoms()).some((a) => a.kind === "agent.router.turn.failed"),
+  ).toBe(true);
+});
+it("自动跨群只复核原连接，缓存命中不能代替在线验证", async () => {
+  const lookup = vi.fn(async (id?: string) => {
+    if (id !== "test") throw new Error("other-adapter-offline");
+  });
+  const f = await fixture([choose("group", "mentioned")], {
+    beforeOnlineLookup: lookup,
+  });
+  await f.submit(f.message());
+  await f.settle();
+  expect(lookup).toHaveBeenCalledWith("test");
+  expect(f.delivered.mock.calls.map(([target]) => target)).toEqual([
+    { kind: "group", groupId: "other-group" },
+  ]);
+});
 it("伪造目标引用被拒绝", async () => {
   const f = await fixture([
     {
@@ -1015,14 +1143,16 @@ it("跨会话不能复用重启前的冻结引用", async () => {
   expect(f.delivered).toHaveBeenCalledTimes(1);
 });
 
-it("仅入站获准不会产生出站候选授权", async () => {
+it("仅入站获准不会暴露其他会话的候选或引用", async () => {
   const f = await fixture([
     (request: Record<string, any>) => {
       const group = projection(request).resolution.targets.find(
         (t: any) => t.name === "协作群",
       );
-      expect(group.status).toBe("unauthorized");
-      expect(group.reference).toBeNull();
+      expect(group).toBeUndefined();
+      expect(projection(request).resolution.targets).toEqual([
+        expect.objectContaining({ name: "当前研究群", relation: "current" }),
+      ]);
       return {
         ...speak,
         target: { kind: "unresolved", reason: "unauthorized" },

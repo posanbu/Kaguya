@@ -19,6 +19,16 @@ Kaguya 将可观测性分成三个命名空间，避免把生命周期、临时�
 
 查询使用 Information Kind/时间索引与 `core:status-of` 反向引用索引，不新增统计表，也不回写账本。返回结果只有 light/heavy 聚合值，不含 Prompt、生成正文、模型凭据或平台消息。当前账本没有可靠的单价快照，费用保持“暂不可用”；未来若提供费用，应在调用终态固化当时价格，避免后来修改配置改变历史含义。
 
+## 逐段定位接话等待
+
+在 info 级别按 `contextInformationId` 关联登记和背景准备，再沿 `informationId` 与事实引用查看模型请求。时间段使用进程内单调时钟，单位为毫秒。
+
+- **runtime.ingress.registered** — `appliedRevision` 在 Runtime 开始接收消息时读取，对应同一服务进程中[配置生效管理](./configuration-lifecycle)的已应用版本。只保存草稿不会改变它。切换中无法确认或宿主未提供时记为 `null`。同一配置跨进程重启后标识可能改变。`durationMs` 从 Runtime 开始处理输入到入站登记返回，包含上下文登记、媒体接入 `mediaMs` 和消息登记 `registerMs`。登记返回可能晚于持久提交。
+- **runtime.conversation.prepared** — 首次准备背景时分别记录读取 `readMs`、本地投影 `projectMs`、登记 `registerMs`、候选数 `targetCount` 和目录状态 `resolution`。复用已冻结背景不会再次计入准备时间。
+- **model.task.lifecycle** — `requested` 记录中的 `promptBytes` 是已编译提示词文本的 UTF-8 字节数。完整模型请求还可能包含工具、消息、媒体和输出约束。
+
+这些时间只覆盖各自的处理阶段。它们之间可能有排队和主动等待，不能相加当作用户等到第一句话的时间。模型调用耗时、平台回执和真人判断的首句是否有用也应分别报告。
+
 ## 阅读终端日志
 
 Pretty 将时间缩短为本地 `HH:mm:ss`，保留明确的日志级别，并用中文模块标题与摘要突出当前发生的事情。模块输入、领域输出和记忆事件使用独立边框，框内把正文与业务字段分区，事件码／DAG 溯源放在框后。它参考的是 MaiBot 在统一 logger 之外使用的 Rich Panel：让一次模块执行的输入或结果有清楚的阅读边界。普通启动、连接状态和未知插件事件仍按日志行展示；调用方的具体描述与额外字段保留。

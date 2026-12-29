@@ -278,6 +278,7 @@ export async function startKaguyaServer(
   let app: FastifyInstance | undefined;
   let webUi: WebUiHandle | undefined;
   let application: ConfigurationApplication | undefined;
+  const readAppliedRevision = () => application?.appliedRevision ?? null;
   let inspection: InspectionService | undefined;
   let shuttingDown = false;
   const secretHistory: unknown[] = [
@@ -427,6 +428,7 @@ export async function startKaguyaServer(
         const resolveModel = resolveModelSelection;
         runtime = createServerRuntime({
           profile: selectedProfile,
+          readAppliedRevision,
           plugins: pluginSnapshot,
           mcp,
           adapterHost,
@@ -683,6 +685,7 @@ export async function startKaguyaServer(
           mcpOwners.add(nextMcp);
           nextRuntime = createServerRuntime({
             profile: snapshot.profile,
+            readAppliedRevision,
             plugins: nextPlugins,
             mcp: nextMcp,
             adapterHost: nextHost,
@@ -1137,6 +1140,7 @@ function createServerCatalog(
 
 function createServerRuntime({
   profile,
+  readAppliedRevision,
   plugins,
   mcp,
   adapterHost,
@@ -1148,6 +1152,7 @@ function createServerRuntime({
   modelSelection,
 }: {
   profile: UserConfigProfile;
+  readAppliedRevision: () => string | null;
   plugins: ModulePluginSnapshot;
   mcp: McpHost;
   adapterHost: AdapterHost;
@@ -1160,6 +1165,7 @@ function createServerRuntime({
 }): KaguyaRuntime {
   return new KaguyaRuntime({
     kindRegistry: plugins.kindRegistry,
+    readAppliedRevision,
     moduleLifecycle,
     outboundAllowlist: new GatewayAllowlist(config.outboundAllowlist),
     targetDirectory: adapterHost,

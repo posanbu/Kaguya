@@ -24,6 +24,10 @@ import {
   type MessageAuthorization,
 } from "../message-authorization.js";
 import {
+  conversationContextCapability,
+  type ConversationContextReader,
+} from "../conversation-context.js";
+import {
   createHeavyModule,
   heavySettingsSchema,
   messageTaskOutputSchema,
@@ -64,6 +68,7 @@ const activation = {
 async function setup(
   promptOverrides: Partial<HeavyPromptTemplates> = {},
   authorization?: MessageAuthorization,
+  reader?: ConversationContextReader,
 ) {
   const f = fixture();
   const execute = vi.fn(
@@ -81,6 +86,7 @@ async function setup(
     modelTaskCapability: token,
     modelTaskCompletedInformationKind: completedKind,
     ...(authorization ? { messageAuthorizationCapability } : {}),
+    ...(reader ? { conversationContextCapability } : {}),
     promptTemplates: {
       ...loadFirstPartyPromptTemplates().heavy,
       ...promptOverrides,
@@ -97,9 +103,11 @@ async function setup(
     select: vi.fn(async () => f.atoms),
     registerOnce,
     use: (capability: { id: string }) =>
-      capability.id === messageAuthorizationCapability.id
-        ? authorization
-        : { execute, cancel: vi.fn() },
+      reader && capability.id === conversationContextCapability.id
+        ? reader
+        : capability.id === messageAuthorizationCapability.id
+          ? authorization
+          : { execute, cancel: vi.fn() },
   } as unknown as InformationModuleHandlerContext;
   const instance = await definition.create(
     {
@@ -128,6 +136,26 @@ describe("message composer", () => {
       ).toThrow("Unknown Prompt variable");
     },
   );
+  it("can read frozen context without receiving a message authorization capability", async () => {
+    const conversation = vi.fn(async () =>
+      atom("conversation-only", "agent.router.conversation.context.frozen", {
+        background: { name: "当前对话" },
+        resolution: { reference: "HIDDEN_REFERENCE" },
+      }),
+    );
+    const s = await setup({}, undefined, { conversation });
+    await s.instance.subscriptions[0]!.handle(s.f.intent as never, s.context);
+    expect(conversation).toHaveBeenCalledWith(s.f.turn);
+    const prompt = s.execute.mock.calls[0]![0].prompt;
+    expect(prompt.text).toContain("当前对话");
+    expect(prompt.text).not.toContain("HIDDEN_REFERENCE");
+    expect(prompt.variables).toContainEqual(
+      expect.objectContaining({
+        name: "conversation_background",
+        informationIds: ["conversation-only"],
+      }),
+    );
+  });
   it("renders every background interpolation from the configured suffix and retains its source", async () => {
     const background = { name: "A&B <群聊>", participants: [] };
     const conversation = atom(

@@ -55,7 +55,7 @@ import {
 import { formatZonedInstant } from "../temporal-context.js";
 import { frozenRawContextInformationKind } from "./raw-context.js";
 
-import { conversationContextInformationKind } from "../message-authorization.js";
+import { conversationContextInformationKind } from "../conversation-context.js";
 
 export const LIGHT_TASK_ID = "agent.light.decide";
 export {
