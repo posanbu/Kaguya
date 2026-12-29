@@ -1,6 +1,6 @@
 /**
  * 功能概述：把一次表达的草稿版本与实际的投递尝试分开持久化。
- * 主要职责：同一入站锚点、目标和表达共享一个提交权。重写、取消和提交都比较当前版本。
+ * 主要职责：只对同一行动的重试去重。重写、取消和提交都比较当前版本。
  * 代码库关系：Runtime 只能提交正文摘要匹配的版本。ActionStore 在最后一次依赖检查的事务内封口。
  * 输入输出与副作用：宿主私有表保存授权依据和目标，正文留在 delivery.requested。封口后不因丢回执重开。
  */
@@ -40,11 +40,9 @@ export async function prepareMessageOperations(tx: SqlTransaction) {
     grant_id text PRIMARY KEY, logical_key text NOT NULL REFERENCES information_message_operations(logical_key),
     revision integer NOT NULL, proof jsonb NOT NULL, UNIQUE(logical_key,revision));`);
 }
-function logicalKey(anchorId: string, target: unknown, operationId: string) {
-  return actionDigest(["message.v1", anchorId, target, operationId]);
-}
 type GrantRow = {
   grant_id: string;
+  logical_key: string;
   revision: number;
   proof: MessageGrantProof;
   current_revision: number;
@@ -52,14 +50,15 @@ type GrantRow = {
   sealed_request: string | null;
   request_id: string | null;
 };
-const byGrant = `SELECT g.grant_id,g.revision,g.proof,o.revision current_revision,o.cancelled,o.sealed_request,s.information_id request_id
+const byGrant = `SELECT g.grant_id,g.logical_key,g.revision,g.proof,o.revision current_revision,o.cancelled,o.sealed_request,s.information_id request_id
   FROM information_message_grants g JOIN information_message_operations o USING(logical_key)
   LEFT JOIN information_commit_slots s ON s.slot_type='operation' AND s.namespace='${observedMessageNamespace}' AND s.key=g.grant_id`;
 
 export class PostgresMessageOperations {
   constructor(private readonly db: SqlDatabase) {}
   stage(proof: MessageGrantProof, expectedRevision: number, replaces?: string) {
-    const key = logicalKey(proof.anchorId, proof.target, proof.operationId);
+    // 一个行动编号只指向一次决定。改目标或换观察不能让重试变成另一条发送。
+    const key = actionDigest(["message.v2", proof.operationId]);
     return withActionLock(this.db, async (tx) => {
       await tx.query(
         "INSERT INTO information_message_operations(logical_key,revision) VALUES($1,0) ON CONFLICT DO NOTHING",
@@ -78,8 +77,15 @@ export class PostgresMessageOperations {
       if (expectedRevision !== 0) {
         const previous = (
           await tx.query(
-            `SELECT 1 FROM information_message_grants WHERE logical_key=$1 AND revision=$2 AND grant_id=$3 AND proof->>'observationId'=$4`,
-            [key, expectedRevision, replaces ?? null, proof.observationId],
+            `SELECT 1 FROM information_message_grants WHERE logical_key=$1 AND revision=$2 AND grant_id=$3
+               AND proof->>'observationId'=$4 AND proof->'target'=$5::jsonb AND proof->>'parentIntentId' IS NULL`,
+            [
+              key,
+              expectedRevision,
+              replaces ?? null,
+              proof.observationId,
+              JSON.stringify(proof.target),
+            ],
           )
         ).rowCount;
         if (!previous) throw new Error("message-version-conflict");
@@ -187,7 +193,7 @@ export async function observedMessageRequest(
   ).rows[0];
 }
 
-/** 调用方已取得行动锁。旧路由第一条消息与脚本的默认 reply 竞争，后续分段各占一项。 */
+/** 调用方已取得行动锁。所有投递都复核观察，只有可改稿的消息需要再封存对应的授权版本。 */
 export async function sealMessageOperation(
   tx: SqlTransaction,
   input: ActionIntent,
@@ -203,33 +209,27 @@ export async function sealMessageOperation(
     await tx.query<{
       anchor: string | null;
       source: string;
-      step: number | null;
-      proof_kind: string | null;
     }>(
-      `SELECT o.source_ids->>-1 anchor,o.manifest->>'proofKind' proof_kind,a.source,
-     (a.payload->'speech'->>'stepIndex')::int step FROM information_observations o
+      `SELECT o.source_ids->>-1 anchor,a.source FROM information_observations o
      JOIN information_atoms a ON a.information_id=$2 WHERE o.observation_id=$1
      AND o.status<>'failed' AND o.complete AND o.replacement_observation_id IS NULL FOR SHARE OF o`,
       [input.dependencies.observationId, requestId],
     )
   ).rows[0];
   if (!row?.anchor) return false;
-  if (row.proof_kind === "continuity") return true;
-  const observed = row.source === observedMessageSource;
-  const grant = observed
-    ? await observedMessageRequest(tx, requestId)
-    : undefined;
+  // 普通投递已由持久的 delivery:<requestId> 防重。不同消息可来自同一观察。
+  if (row.source !== observedMessageSource) return true;
+  const grant = await observedMessageRequest(tx, requestId);
   if (
-    observed &&
-    (!grant ||
-      grant.proof.observationId !== input.dependencies.observationId ||
-      grant.proof.decisionInformationId !== input.decisionInformationId ||
-      grant.proof.anchorId !== row.anchor ||
-      grant.proof.contentDigest !== actionDigest(input.arguments) ||
-      actionDigest(grant.proof.target) !== actionDigest(input.target))
+    !grant ||
+    grant.proof.observationId !== input.dependencies.observationId ||
+    grant.proof.decisionInformationId !== input.decisionInformationId ||
+    grant.proof.anchorId !== row.anchor ||
+    grant.proof.contentDigest !== actionDigest(input.arguments) ||
+    actionDigest(grant.proof.target) !== actionDigest(input.target)
   )
     return false;
-  if (grant?.proof.parentIntentId) {
+  if (grant.proof.parentIntentId) {
     const parent = await tx.query(
       `SELECT 1 FROM information_action_heads h
        JOIN information_action_authorizations a ON a.id=h.input->>'authorizationId'
@@ -247,20 +247,13 @@ export async function sealMessageOperation(
     );
     if (!parent.rowCount) return false;
   }
-  const operation =
-    grant?.proof.operationId ?? (row.step ? "speech:" + row.step : "reply");
-  const key = logicalKey(row.anchor, input.target, operation);
-  if (!observed)
-    await tx.query(
-      "INSERT INTO information_message_operations(logical_key,revision) VALUES($1,0) ON CONFLICT DO NOTHING",
-      [key],
-    );
+  // 使用签发时的持久键，已经入队的旧授权仍然能完成、撤销并核对回执。
   return (
     (
       await tx.query(
         `UPDATE information_message_operations SET sealed_request=$2
    WHERE logical_key=$1 AND sealed_request IS NULL AND NOT cancelled AND revision=$3`,
-        [key, requestId, grant?.revision ?? 0],
+        [grant.logical_key, requestId, grant.revision],
       )
     ).rowCount === 1
   );

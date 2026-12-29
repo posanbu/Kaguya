@@ -4,6 +4,7 @@
  * 代码库关系：只写标准 delivery.requested，不持有平台传输。Runtime 与旧路由复用同一执行器。
  * 输入输出与副作用：策略为宿主注入的同步纯检查，默认关闭。跨会话必须额外放行准确正文。
  */
+import { randomUUID } from "node:crypto";
 import {
   actionDigest,
   observedMessageNamespace,
@@ -38,7 +39,7 @@ const draftSchema = z.strictObject({
   operationId: z
     .string()
     .regex(/^[A-Za-z0-9._-]{1,80}$/)
-    .default("reply"),
+    .optional(),
   replaces: z.uuid().optional(),
   expectedRevision: z.int().nonnegative().max(2147483646).default(0),
 });
@@ -103,7 +104,12 @@ export class ObservedMessages {
     }
   }
   /** 旧路由已有自己的候选与在线检查。在其批准表中绑定相同的受众策略，分别检查说明和最终正文。 */
-  async automatic(claimId: string, anchorId: string, target: SceneAddress) {
+  async automatic(
+    claimId: string,
+    anchorId: string,
+    target: SceneAddress,
+    decisionId: string,
+  ) {
     const entry = await this.db.actions.situationForTurn(claimId);
     const o = entry
       ? await this.db.observations.read(entry.observation_id)
@@ -141,7 +147,7 @@ export class ObservedMessages {
           consumerId: o.consumerId,
           observationId: o.observationId,
           target,
-          operationId: "reply",
+          operationId: `automatic:${decisionId}`,
           text,
           contentDigest: contentDigest(text),
         },
@@ -340,15 +346,26 @@ export class ObservedMessages {
   ) {
     const parsed = draftSchema.safeParse(raw);
     if (!parsed.success) denied();
-    const {
-      observationId,
-      target,
-      text,
-      operationId,
-      expectedRevision,
-      replaces,
-    } = parsed.data;
+    const { observationId, target, text, expectedRevision, replaces } =
+      parsed.data;
     if ((expectedRevision !== 0) !== !!replaces) denied();
+    const previous = replaces
+      ? (await this.db.messageOperations.get(replaces)).proof
+      : undefined;
+    if (
+      previous &&
+      (previous.parentIntentId ||
+        previous.observationId !== observationId ||
+        targetKey(previous.target) !== targetKey(target) ||
+        (parsed.data.operationId &&
+          previous.operationId !== parsed.data.operationId))
+    )
+      denied();
+    // 模型的每次调用已有持久行动编号。脚本可以提前分配重试编号，
+    // 省略时一次新提案就是一次新行动，改稿沿用原编号。
+    const operationId = parent
+      ? `native:${parent.parentIntentId}`
+      : (previous?.operationId ?? parsed.data.operationId ?? randomUUID());
     const { o, current, proof } = await this.inspect(
       observationId,
       target,
@@ -390,7 +407,12 @@ export class ObservedMessages {
       expectedRevision,
       replaces,
     );
-    return { ...grant, decisionInformationId, expiresAt: proof.expiresAt };
+    return {
+      ...grant,
+      operationId,
+      decisionInformationId,
+      expiresAt: proof.expiresAt,
+    };
   }
 
   private async validate(proof: MessageGrantProof, text: string, live = false) {

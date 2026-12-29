@@ -1266,21 +1266,21 @@ it(
 );
 
 it.each(["script", "automatic"])(
-  "shares the first send with the old router when %s wins",
-  async (winner) => {
-    let submitFromTool: () => Promise<{ requestId: string }>;
+  "delivers independent script and router actions when %s submits first",
+  async (first) => {
+    let submitScript: () => Promise<{ requestId: string }>;
     let scriptRequest: string | undefined;
     const f = await fixture(
       [
         async () => {
-          if (winner === "script")
-            scriptRequest = (await submitFromTool()).requestId;
+          if (first === "script")
+            scriptRequest = (await submitScript()).requestId;
           return speak;
         },
       ],
       { script: true },
     );
-    submitFromTool = async () => {
+    submitScript = async () => {
       const [input] = await f.database.information.find({
         kinds: ["core.message.inbound.text"],
         limit: 1,
@@ -1302,41 +1302,46 @@ it.each(["script", "automatic"])(
       const draft = {
         observationId: observed!.observationId,
         target: address,
-        text: "tool-output",
+        operationId: "reply",
+        text: "script-output",
       };
       const grant = await f.actions().propose(draft);
       return f.actions().commit({ grantId: grant.grantId, text: draft.text });
     };
     await f.submit(f.message("shared", { text: "ordinary-input" }));
     await f.settle();
-    if (winner === "automatic")
-      await expect(submitFromTool()).rejects.toThrow("version-conflict");
+    if (first === "automatic") {
+      scriptRequest = (await submitScript()).requestId;
+      await f.settle();
+    }
     expect(f.requests.map((r) => r.model)).toEqual([
       "deepseek-light",
       "deepseek-heavy",
     ]);
-    expect(f.delivered).toHaveBeenCalledTimes(1);
-    expect(f.delivered).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        text: winner === "script" ? "tool-output" : "reply-body",
-      }),
-      expect.anything(),
-    );
-    const atoms = await f.atoms();
-    expect(
-      atoms.filter((a) => a.kind === "core.delivery.delivered"),
-    ).toHaveLength(1);
-    if (winner === "script") {
-      expect(
-        atoms
-          .find((a) => a.kind === "core.delivery.delivered")!
-          .references.some((r) => r.informationId === scriptRequest),
-      ).toBe(true);
-      expect(
-        atoms.filter((a) => a.kind === "core.delivery.failed"),
-      ).toHaveLength(1);
+    const expected =
+      first === "script"
+        ? ["script-output", "reply-body"]
+        : ["reply-body", "script-output"];
+    expect(f.delivered).toHaveBeenCalledTimes(2);
+    for (const [index, text] of expected.entries()) {
+      expect(f.delivered).toHaveBeenNthCalledWith(
+        index + 1,
+        { kind: "group", groupId: "source-group" },
+        expect.objectContaining({ text }),
+        expect.anything(),
+      );
     }
+    const atoms = await f.atoms();
+    const receipts = atoms.filter((a) => a.kind === "core.delivery.delivered");
+    expect(receipts).toHaveLength(2);
+    expect(
+      receipts.filter((a) =>
+        a.references.some((r) => r.informationId === scriptRequest),
+      ),
+    ).toHaveLength(1);
+    expect(atoms.filter((a) => a.kind === "core.delivery.failed")).toHaveLength(
+      0,
+    );
   },
   sequentialWaitTestTimeoutMs,
 );
@@ -1399,12 +1404,14 @@ it.each(["instruction", "message", "released"])(
   "binds legacy automatic cross-audience release at %s",
   async (stop) => {
     const exposures: string[] = [];
+    const operations = new Set<string>();
     const f = await fixture([choose("group", "mentioned")], {
       authority: {
         version: "v-1",
         allows: () => true,
         release: (input) => {
           exposures.push(input.phase);
+          operations.add(input.operationId);
           return (
             input.origin === "automatic" &&
             input.source.destination.kind === "private" &&
@@ -1425,6 +1432,10 @@ it.each(["instruction", "message", "released"])(
     );
     await f.settle();
     expect(exposures).toContain("instruction");
+    const choice = (await f.atoms()).find(
+      (a) => a.kind === "agent.light.decision.completed",
+    )!;
+    expect([...operations]).toEqual([`automatic:${choice.informationId}`]);
     if (stop !== "instruction") expect(exposures).toContain("message");
     expect(f.requests).toHaveLength(stop === "instruction" ? 1 : 2);
     expect(f.delivered).toHaveBeenCalledTimes(stop === "released" ? 1 : 0);

@@ -695,8 +695,8 @@ export class KaguyaRuntime implements InformationIngress {
             "Conversation background prepared",
           ),
         this.options.messageAuthority
-          ? (claim, anchor, target) =>
-              this.#messageActions!.automatic(claim, anchor, target)
+          ? (claim, anchor, target, decision) =>
+              this.#messageActions!.automatic(claim, anchor, target, decision)
           : undefined,
       );
       if (this.options.messageAuthority)

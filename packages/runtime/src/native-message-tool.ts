@@ -30,7 +30,7 @@ export function nativeMessageTool(
       independent: false,
       inputSchema,
       description:
-        "提交本会话的第一条文字回复，和自动回复共享一次发送权。submitted 表示已入队，送达以平台回执为准。不能用来指定其他会话。",
+        "向当前会话提交一条文字消息。每次新调用都会单独发送，之后仍可继续发言。submitted 表示已入队，送达以平台回执为准。不能指定其他会话。",
       bind: async ({ scope, runInformationId, stepInformationId }) => ({
         target: { scope, runInformationId, stepInformationId },
       }),

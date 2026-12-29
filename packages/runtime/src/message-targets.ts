@@ -181,6 +181,7 @@ export class MessageTargetService implements MessageAuthorization {
       claimId: string,
       anchorId: string,
       target: MessageTarget,
+      decisionId: string,
     ) => Promise<Disclosure>,
   ) {}
   close(): void {
@@ -367,6 +368,7 @@ export class MessageTargetService implements MessageAuthorization {
       payload.claimInformationId,
       payload.inputs.at(-1)?.informationId ?? "",
       target,
+      decision.informationId,
     ).catch(() => undefined);
     if (
       this.checkDisclosure &&

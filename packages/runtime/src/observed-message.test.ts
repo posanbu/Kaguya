@@ -121,7 +121,9 @@ for (const pg of [false, true]) {
             text: "answer",
           };
           const grant = await actions.propose(draft);
-          expect(await actions.propose(draft)).toEqual(grant);
+          expect(
+            await actions.propose({ ...draft, operationId: grant.operationId }),
+          ).toEqual(grant);
           await database.observations.finish(
             draft.observationId,
             grant.decisionInformationId,
@@ -212,7 +214,88 @@ for (const pg of [false, true]) {
           else await database.close();
         }
       }, 15000);
-      it("binds QQ account, exact audience release and one operation per target, and never retries unknown after reconnection", async () => {
+      it("sends independent identical messages to the same group and deduplicates retries of each", async () => {
+        const f = await qqFixture(pg);
+        try {
+          const a = f.actions();
+          const draft = { ...f.draft, target: group, text: "哈哈哈" };
+          f.control.released = draft.text;
+          const [first, second] = await Promise.all([
+            a.propose(draft),
+            a.propose(draft),
+          ]);
+          expect(first.grantId).not.toBe(second.grantId);
+          expect(first.operationId).not.toBe(second.operationId);
+          const requests = await Promise.all(
+            [first, second].map(async (grant) => {
+              const retry = await a.propose({
+                ...draft,
+                operationId: grant.operationId,
+              });
+              expect(retry).toEqual(grant);
+              const release = { grantId: grant.grantId, text: draft.text };
+              const [one, two] = await Promise.all([
+                a.commit(release),
+                a.commit(release),
+              ]);
+              expect(two).toEqual(one);
+              await f.expectState(grant.grantId, "delivered");
+              return one.requestId;
+            }),
+          );
+          expect(new Set(requests).size).toBe(2);
+          await f.restart();
+          for (const [i, grant] of [first, second].entries()) {
+            expect(
+              await f.actions().commit({
+                grantId: grant.grantId,
+                text: draft.text,
+              }),
+            ).toEqual({ requestId: requests[i] });
+          }
+          expect(f.sendMessage).toHaveBeenCalledTimes(2);
+          for (const [target, message] of f.sendMessage.mock.calls) {
+            expect(target).toEqual(group.destination);
+            expect(message).toEqual({ kind: "text", text: draft.text });
+          }
+        } finally {
+          await f.close();
+        }
+      }, 20000);
+      it("binds one caller-supplied action ID to its original target and body, even after restart", async () => {
+        const f = await qqFixture(pg);
+        try {
+          const draft = { ...f.draft, operationId: "script-1" };
+          const [one, retry] = await Promise.all([
+            f.actions().propose(draft),
+            f.actions().propose(draft),
+          ]);
+          expect(retry).toEqual(one);
+          expect(one.operationId).toBe(draft.operationId);
+          f.control.released = draft.text;
+          const retargeted = { ...draft, target: group };
+          await expect(f.actions().propose(retargeted)).rejects.toThrow();
+          await expect(
+            f.actions().propose({
+              ...retargeted,
+              replaces: one.grantId,
+              expectedRevision: one.revision,
+            }),
+          ).rejects.toThrow();
+          await f.actions().commit({ grantId: one.grantId, text: draft.text });
+          await f.expectState(one.grantId, "delivered");
+          await f.restart();
+          expect(await f.actions().propose(draft)).toEqual(one);
+          await expect(
+            f.actions().propose({ ...draft, text: "other" }),
+          ).rejects.toThrow();
+          await expect(f.actions().propose(retargeted)).rejects.toThrow();
+          expect(f.sendMessage).toHaveBeenCalledTimes(1);
+        } finally {
+          await f.close();
+        }
+      }, 20000);
+      it("binds QQ account and exact audience release, and never retries unknown after reconnection", async () => {
         const f = await qqFixture(pg);
         try {
           const { draft, control, sendMessage } = f;
@@ -302,7 +385,11 @@ for (const pg of [false, true]) {
           const a = f.actions();
           const first = await a.propose(draft);
           await expect(
-            a.propose({ ...draft, text: "changed" }),
+            a.propose({
+              ...draft,
+              operationId: first.operationId,
+              text: "changed",
+            }),
           ).rejects.toThrow("version-conflict");
           await expect(
             a.propose({
@@ -324,6 +411,9 @@ for (const pg of [false, true]) {
             expectedRevision: first.revision,
             replaces: first.grantId,
           };
+          await expect(
+            a.propose({ ...replace, operationId: "unrelated-action" }),
+          ).rejects.toThrow();
           const outcomes = await Promise.allSettled([
             a.propose({ ...replace, text: "changed" }),
             a.propose({ ...replace, text: "other" }),
@@ -333,6 +423,7 @@ for (const pg of [false, true]) {
             1,
           );
           expect(revised!.value.revision).toBe(2);
+          expect(revised!.value.operationId).toBe(first.operationId);
           expect((await a.status(first.grantId)).status).toBe("superseded");
           expect(await a.cancel(first.grantId)).toBe(false);
           await expect(
@@ -346,7 +437,8 @@ for (const pg of [false, true]) {
               text: outcomes[0]!.status === "fulfilled" ? "changed" : "other",
             }),
           ).rejects.toThrow();
-          const queued = await a.propose({ ...draft, operationId: "next" });
+          const queued = await a.propose(draft);
+          expect(queued.operationId).not.toBe(first.operationId);
           const invoke = db.actions.canInvoke.bind(db.actions);
           const cancelled = vi.fn();
           vi.spyOn(db.actions, "canInvoke").mockImplementationOnce(

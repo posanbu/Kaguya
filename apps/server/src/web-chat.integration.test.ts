@@ -251,7 +251,7 @@ async function fixture(
               version: "approved-v1",
               allows: (input) =>
                 input.consumerId === "agent.situation" &&
-                input.operationId === "reply",
+                input.origin === "native",
             },
             nativeTools: {
               registrations: [],
@@ -1086,10 +1086,72 @@ describe("Web private chat through the production information DAG", () => {
     GATED_CONTINUATION_TIMEOUT,
   );
   it(
-    "delivers a real native message.submit through the same exclusive operation as the automatic response",
+    "keeps each explicit send across a batch and a later tool step, then allows silence",
     async () => {
+      const send = (id: string, text: string) => ({
+        id,
+        type: "function",
+        function: {
+          name: nativeToolWireName("message.submit", "1"),
+          arguments: JSON.stringify({ text }),
+        },
+      });
       const f = await fixture({
         nativeSubmit: true,
+        respond: (_prompt, index) => {
+          if (index === 1)
+            return {
+              nativeToolCalls: [
+                send("first", "哈哈哈"),
+                send("second", "哈哈哈"),
+              ],
+            };
+          if (index === 2)
+            return { nativeToolCalls: [send("third", "后来呢？")] };
+          return { action: "silent" };
+        },
+      });
+      const conversation = randomUUID();
+      const expected = ["听我讲", "哈哈哈", "哈哈哈", "后来呢？"];
+      await f.exchange(conversation, "听我讲", "independent-calls", expected);
+      const calls = f.providerRequests.filter(
+        (r) => r.model === "web-test-heavy",
+      );
+      expect(calls).toHaveLength(3);
+      const results = calls
+        .at(-1)
+        .messages.filter((m: any) => m.role === "tool");
+      expect(results.map((m: any) => m.tool_call_id)).toEqual([
+        "first",
+        "second",
+        "third",
+      ]);
+      for (const result of results)
+        expect(result.content).toContain("submitted");
+      const receipts = await f.database.information.find({
+        kinds: ["core.delivery.delivered", "core.delivery.failed"],
+        limit: 10,
+      });
+      expect(receipts.map((a) => a.kind)).toEqual(
+        Array(3).fill("core.delivery.delivered"),
+      );
+      await f.restart();
+      await f.settle();
+      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual(
+        expected,
+      );
+    },
+    MULTI_STAGE_TIMEOUT,
+  );
+
+  it(
+    "delivers an early message.submit and a distinct final answer to the same input",
+    async () => {
+      const transport = createWebOutboundTransport(adapterId);
+      const sends = vi.spyOn(transport, "sendMessage");
+      const f = await fixture({
+        nativeSubmit: true,
+        transport,
         respond: (_prompt, index) =>
           index === 1
             ? {
@@ -1104,13 +1166,11 @@ describe("Web private chat through the production information DAG", () => {
                   },
                 ],
               }
-            : { action: "message", text: "competing-automatic-message" },
+            : { action: "message", text: "follow-up-answer" },
       });
       const conversation = randomUUID();
-      await f.exchange(conversation, "send once", "native-message", [
-        "send once",
-        "early-message",
-      ]);
+      const expected = ["question", "early-message", "follow-up-answer"];
+      await f.exchange(conversation, "question", "native-message", expected);
       const calls = f.providerRequests.filter(
         (r) => r.model === "web-test-heavy",
       );
@@ -1161,23 +1221,32 @@ describe("Web private chat through the production information DAG", () => {
       });
       expect(
         deliveries.filter((a) => a.kind === "core.delivery.delivered"),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       expect(
         deliveries.filter((a) => a.kind === "core.delivery.failed"),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
       const grants = await f.database.sql.query<{
         proof: Record<string, unknown>;
       }>("SELECT proof FROM information_message_grants");
       expect(grants.rows[0]?.proof).toMatchObject({
         evidenceId: expect.any(String),
-        operationId: "reply",
+        parentIntentId: expect.any(String),
+        operationId: `native:${grants.rows[0]?.proof.parentIntentId}`,
         target: { destination: { conversationId: conversation } },
       });
-      await f.restart();
-      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual([
-        "send once",
-        "early-message",
-      ]);
+      expect(sends).toHaveBeenCalledTimes(2);
+      await f.restart(async () => {
+        // 模拟已有回执、订阅尚未确认的崩溃窗口。两个投递都要重放，不能再次调用传输。
+        const pending = await f.database.sql.query(
+          "UPDATE information_deliveries SET state='pending', available_at=clock_timestamp() WHERE subscription_id='kaguya.runtime.delivery' AND state='acked'",
+        );
+        expect(pending.rowCount).toBe(2);
+      });
+      await f.settle("both original deliveries replayed");
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect((await f.read(conversation)).messages.map((m) => m.text)).toEqual(
+        expected,
+      );
     },
     MULTI_STAGE_TIMEOUT,
   );

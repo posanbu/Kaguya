@@ -262,6 +262,8 @@ export const assistantTextInformationKind = defineInformationKind({
       mediaRequestInformationId: nonBlankString.optional(),
       expression: outboundExpressionSchema.optional(),
       originatingModuleInstanceId: nonBlankString,
+      /** 一次明确的发言决定。旧草稿没有这个字段，继续使用原投递键。 */
+      messageActionId: nonBlankString.optional(),
       turn: turnProvenanceSchema.nullable(),
       speech: speechStepSchema.optional(),
     })
@@ -293,6 +295,7 @@ export const assistantTextInformationKind = defineInformationKind({
     mediaRequestInformationId?: string;
     expression?: OutboundExpression;
     originatingModuleInstanceId: string;
+    messageActionId?: string;
     turn: z.infer<typeof turnProvenanceSchema> | null;
     speech?: SpeechStep;
   }>,
